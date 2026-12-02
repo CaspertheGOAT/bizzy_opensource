@@ -54,6 +54,7 @@ async fn auth_status(State(state): State<AppState>, headers: HeaderMap) -> AppRe
 #[derive(Debug, Deserialize)]
 struct SetupRequest {
     company_name: String,
+    logo_data_url: Option<String>,
     currency_code: Option<String>,
     currency_symbol: Option<String>,
     default_tax_rate: Option<f64>,
@@ -88,6 +89,9 @@ async fn initial_setup(
         ));
     }
     let password_hash = hash_password(&payload.password)?;
+    let logo_data_url = crate::api::settings::validate_logo_data_url(
+        payload.logo_data_url.as_deref().unwrap_or(""),
+    )?;
 
     let ttl = state.config.session_ttl_days;
     let secure = state.config.cookie_secure;
@@ -143,15 +147,17 @@ async fn initial_setup(
             conn.execute(
                 "UPDATE settings
                  SET company_name = ?1,
-                     currency_code = ?2,
-                     currency_symbol = ?3,
-                     default_tax_rate = ?4,
-                     primary_module = ?5,
-                     enabled_modules = ?6,
-                     updated_at = ?7
+                     logo_data_url = ?2,
+                     currency_code = ?3,
+                     currency_symbol = ?4,
+                     default_tax_rate = ?5,
+                     primary_module = ?6,
+                     enabled_modules = ?7,
+                     updated_at = ?8
                  WHERE id = 1",
                 params![
                     company_name,
+                    logo_data_url,
                     currency_code,
                     currency_symbol,
                     default_tax_rate,

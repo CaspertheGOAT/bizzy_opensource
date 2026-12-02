@@ -28,6 +28,7 @@ pub struct User {
 pub struct BusinessSettings {
     pub company_name: String,
     pub tagline: String,
+    pub logo_data_url: String,
     pub email: String,
     pub phone: String,
     pub address: String,

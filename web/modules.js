@@ -331,7 +331,7 @@
         <div class="invoice-sheet" style="padding:24px;">
           <div class="invoice-sheet-header" style="padding-bottom:14px;margin-bottom:16px;">
             <div class="invoice-brand-row">
-              <img src="/assets/logo.png" alt="Bizzy" class="brand-logo" />
+              <img src="${ctx.esc(ctx.businessLogoSrc())}" alt="${ctx.esc(s.company_name)}" class="brand-logo ${ctx.hasCustomLogo() ? 'is-custom' : ''}" />
               <div>
                 <h2 style="margin:0;font-size:18px;">${ctx.esc(s.company_name)}</h2>
                 <div style="font-size:12px;color:#475569;">${ctx.esc(s.phone || s.email || '')}</div>
@@ -1961,7 +1961,7 @@
       bodyHtml: `
         <div class="waybill-box">
           <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:2px solid #0284c7;padding-bottom:12px;margin-bottom:14px;">
-            <div class="invoice-brand-row"><img src="/assets/logo.png" alt="Bizzy" class="brand-logo" /><div><h2 style="margin:0;font-size:18px;">${ctx.esc(ctx.state.settings.company_name)}</h2><div style="font-size:12px;color:#475569;">COURIER WAYBILL</div></div></div>
+            <div class="invoice-brand-row"><img src="${ctx.esc(ctx.businessLogoSrc())}" alt="${ctx.esc(ctx.state.settings.company_name)}" class="brand-logo ${ctx.hasCustomLogo() ? 'is-custom' : ''}" /><div><h2 style="margin:0;font-size:18px;">${ctx.esc(ctx.state.settings.company_name)}</h2><div style="font-size:12px;color:#475569;">COURIER WAYBILL</div></div></div>
             <div class="num" style="text-align:right;"><div style="font-size:18px;font-weight:800;color:#0284c7;">${ctx.esc(s.tracking_id)}</div><div style="font-size:12px;">${ctx.esc(s.dispatched_at)}</div></div>
           </div>
           <div class="grid-2" style="gap:12px;margin-bottom:14px;font-size:13px;">

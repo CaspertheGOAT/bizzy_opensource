@@ -38,6 +38,7 @@ async fn get_settings(
 struct UpdateSettingsRequest {
     company_name: String,
     tagline: Option<String>,
+    logo_data_url: Option<String>,
     email: Option<String>,
     phone: Option<String>,
     address: Option<String>,
@@ -59,6 +60,10 @@ async fn update_settings(
     if company_name.is_empty() {
         return Err(AppError::bad_request("Company name is required."));
     }
+    let validated_logo = match payload.logo_data_url.as_deref() {
+        Some(raw) => Some(validate_logo_data_url(raw)?),
+        None => None,
+    };
     let currency_code = payload
         .currency_code
         .as_deref()
@@ -88,29 +93,56 @@ async fn update_settings(
         .db
         .with_conn(move |conn| {
             let now = Utc::now().to_rfc3339();
-            conn.execute(
-                "UPDATE settings
-                 SET company_name = ?1, tagline = ?2, email = ?3, phone = ?4, address = ?5,
-                     tax_id = ?6, currency_code = ?7, currency_symbol = ?8, default_tax_rate = ?9,
-                     invoice_prefix = ?10, payment_terms_days = ?11, fiscal_year_start_month = ?12,
-                     updated_at = ?13
-                 WHERE id = 1",
-                params![
-                    company_name,
-                    payload.tagline.unwrap_or_default().trim(),
-                    payload.email.unwrap_or_default().trim(),
-                    payload.phone.unwrap_or_default().trim(),
-                    payload.address.unwrap_or_default().trim(),
-                    payload.tax_id.unwrap_or_default().trim(),
-                    currency_code,
-                    currency_symbol,
-                    default_tax_rate,
-                    invoice_prefix,
-                    payment_terms_days,
-                    fiscal_year_start_month,
-                    now
-                ],
-            )?;
+            if let Some(logo_data_url) = validated_logo {
+                conn.execute(
+                    "UPDATE settings
+                     SET company_name = ?1, tagline = ?2, email = ?3, phone = ?4, address = ?5,
+                         tax_id = ?6, currency_code = ?7, currency_symbol = ?8, default_tax_rate = ?9,
+                         invoice_prefix = ?10, payment_terms_days = ?11, fiscal_year_start_month = ?12,
+                         logo_data_url = ?13, updated_at = ?14
+                     WHERE id = 1",
+                    params![
+                        company_name,
+                        payload.tagline.unwrap_or_default().trim(),
+                        payload.email.unwrap_or_default().trim(),
+                        payload.phone.unwrap_or_default().trim(),
+                        payload.address.unwrap_or_default().trim(),
+                        payload.tax_id.unwrap_or_default().trim(),
+                        currency_code,
+                        currency_symbol,
+                        default_tax_rate,
+                        invoice_prefix,
+                        payment_terms_days,
+                        fiscal_year_start_month,
+                        logo_data_url,
+                        now
+                    ],
+                )?;
+            } else {
+                conn.execute(
+                    "UPDATE settings
+                     SET company_name = ?1, tagline = ?2, email = ?3, phone = ?4, address = ?5,
+                         tax_id = ?6, currency_code = ?7, currency_symbol = ?8, default_tax_rate = ?9,
+                         invoice_prefix = ?10, payment_terms_days = ?11, fiscal_year_start_month = ?12,
+                         updated_at = ?13
+                     WHERE id = 1",
+                    params![
+                        company_name,
+                        payload.tagline.unwrap_or_default().trim(),
+                        payload.email.unwrap_or_default().trim(),
+                        payload.phone.unwrap_or_default().trim(),
+                        payload.address.unwrap_or_default().trim(),
+                        payload.tax_id.unwrap_or_default().trim(),
+                        currency_code,
+                        currency_symbol,
+                        default_tax_rate,
+                        invoice_prefix,
+                        payment_terms_days,
+                        fiscal_year_start_month,
+                        now
+                    ],
+                )?;
+            }
             fetch_settings(conn)
         })
         .await?;
@@ -505,17 +537,53 @@ pub fn normalize_modules(primary: &str, enabled: &[String]) -> AppResult<(String
     Ok((primary_norm, out))
 }
 
+pub fn validate_logo_data_url(raw: &str) -> AppResult<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    const MAX_LOGO_BYTES: usize = 1_500_000;
+    if trimmed.len() > MAX_LOGO_BYTES {
+        return Err(AppError::bad_request(
+            "Business logo is too large. Please upload an image under 1 MB.",
+        ));
+    }
+    const ALLOWED_PREFIXES: &[&str] = &[
+        "data:image/png;base64,",
+        "data:image/jpeg;base64,",
+        "data:image/webp;base64,",
+        "data:image/gif;base64,",
+    ];
+    let Some(prefix) = ALLOWED_PREFIXES.iter().find(|p| trimmed.starts_with(*p)) else {
+        return Err(AppError::bad_request(
+            "Business logo must be a PNG, JPEG, WebP, or GIF image.",
+        ));
+    };
+    let b64 = &trimmed[prefix.len()..];
+    if b64.is_empty()
+        || !b64
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'=')
+    {
+        return Err(AppError::bad_request(
+            "Invalid image encoding for business logo.",
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
 pub fn fetch_settings(conn: &Connection) -> AppResult<BusinessSettings> {
     let settings = conn.query_row(
-        "SELECT company_name, tagline, email, phone, address, tax_id, currency_code, currency_symbol,
-                default_tax_rate, invoice_prefix, payment_terms_days, fiscal_year_start_month,
-                primary_module, enabled_modules, updated_at
+        "SELECT company_name, tagline, logo_data_url, email, phone, address, tax_id,
+                currency_code, currency_symbol, default_tax_rate, invoice_prefix,
+                payment_terms_days, fiscal_year_start_month, primary_module,
+                enabled_modules, updated_at
          FROM settings
          WHERE id = 1",
         [],
         |r| {
-            let primary_module: String = r.get(12)?;
-            let enabled_raw: String = r.get(13)?;
+            let primary_module: String = r.get(13)?;
+            let enabled_raw: String = r.get(14)?;
             let mut enabled_modules: Vec<String> =
                 serde_json::from_str(&enabled_raw).unwrap_or_else(|_| vec![primary_module.clone()]);
             if !enabled_modules.contains(&primary_module) {
@@ -524,19 +592,20 @@ pub fn fetch_settings(conn: &Connection) -> AppResult<BusinessSettings> {
             Ok(BusinessSettings {
                 company_name: r.get(0)?,
                 tagline: r.get(1)?,
-                email: r.get(2)?,
-                phone: r.get(3)?,
-                address: r.get(4)?,
-                tax_id: r.get(5)?,
-                currency_code: r.get(6)?,
-                currency_symbol: r.get(7)?,
-                default_tax_rate: r.get(8)?,
-                invoice_prefix: r.get(9)?,
-                payment_terms_days: r.get(10)?,
-                fiscal_year_start_month: r.get(11)?,
+                logo_data_url: r.get(2)?,
+                email: r.get(3)?,
+                phone: r.get(4)?,
+                address: r.get(5)?,
+                tax_id: r.get(6)?,
+                currency_code: r.get(7)?,
+                currency_symbol: r.get(8)?,
+                default_tax_rate: r.get(9)?,
+                invoice_prefix: r.get(10)?,
+                payment_terms_days: r.get(11)?,
+                fiscal_year_start_month: r.get(12)?,
                 primary_module,
                 enabled_modules,
-                updated_at: r.get(14)?,
+                updated_at: r.get(15)?,
             })
         },
     )?;

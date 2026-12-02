@@ -742,7 +742,8 @@ async fn realtime_db_driven_workspace_has_zero_static_data() {
     };
     let app = build_router(AppState::new(db.clone(), config));
 
-    // Setup clean workspace with only Restaurant & Hotel enabled and zero demo data
+    // Setup clean workspace with a custom uploaded PNG logo, Restaurant & Hotel enabled, and zero demo data
+    let sample_logo = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
     let (status, setup) = send_json(
         &app,
         Method::POST,
@@ -750,6 +751,7 @@ async fn realtime_db_driven_workspace_has_zero_static_data() {
         None,
         Some(json!({
             "company_name": "Live Coast Hospitality",
+            "logo_data_url": sample_logo,
             "currency_code": "KES",
             "currency_symbol": "Ksh ",
             "primary_module": "restaurant",
@@ -762,7 +764,36 @@ async fn realtime_db_driven_workspace_has_zero_static_data() {
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(setup["settings"]["logo_data_url"], sample_logo);
     let token = setup["token"].as_str().unwrap().to_string();
+
+    // Unsafe SVG logo payloads must be rejected
+    let (bad_logo_status, _) = send_json(
+        &app,
+        Method::PUT,
+        "/api/settings",
+        Some(&token),
+        Some(json!({
+            "company_name": "Live Coast Hospitality",
+            "logo_data_url": "data:image/svg+xml;base64,PHN2Zz48c2NyaXB0Pjwvc2NyaXB0Pjwvc3ZnPg=="
+        })),
+    )
+    .await;
+    assert_eq!(bad_logo_status, StatusCode::BAD_REQUEST);
+
+    // Updating settings without logo_data_url must preserve the uploaded logo
+    let (preserve_status, preserved) = send_json(
+        &app,
+        Method::PUT,
+        "/api/settings",
+        Some(&token),
+        Some(json!({
+            "company_name": "Live Coast Hospitality"
+        })),
+    )
+    .await;
+    assert_eq!(preserve_status, StatusCode::OK);
+    assert_eq!(preserved["logo_data_url"], sample_logo);
 
     // Real-time DB change broadcast should have fired from setup writes
     let seq = rx.try_recv().expect("expected DB change event after setup");

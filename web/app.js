@@ -7,6 +7,7 @@
     user: null,
     settings: {
       company_name: '',
+      logo_data_url: '',
       currency_code: '',
       currency_symbol: '',
       default_tax_rate: 0,
@@ -25,6 +26,7 @@
     setupWizard: {
       step: 1,
       company_name: '',
+      logo_data_url: '',
       currency_preset: 'KES|Ksh ',
       default_tax_rate: '0',
       full_name: '',
@@ -149,6 +151,56 @@
       .slice(0, 2)
       .map((p) => p[0]?.toUpperCase() || '')
       .join('');
+  }
+
+  function businessLogoSrc() {
+    const custom = state.settings?.logo_data_url;
+    return custom && custom.startsWith('data:image/') ? custom : '/assets/logo.png';
+  }
+
+  function hasCustomLogo() {
+    const custom = state.settings?.logo_data_url;
+    return Boolean(custom && custom.startsWith('data:image/'));
+  }
+
+  function readLogoFileToDataUrl(file) {
+    return new Promise((resolve, reject) => {
+      if (!file) return reject(new Error('No file selected.'));
+      const allowed = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
+      if (!allowed.includes(file.type)) {
+        return reject(new Error('Please upload a PNG, JPG, WebP, or GIF image.'));
+      }
+      if (file.size > 10 * 1024 * 1024) {
+        return reject(new Error('Logo file is too large (max 10 MB).'));
+      }
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('Failed to read image file.'));
+      reader.onload = () => {
+        const rawUrl = String(reader.result || '');
+        const img = new Image();
+        img.onerror = () => reject(new Error('Selected file is not a valid image.'));
+        img.onload = () => {
+          try {
+            const maxDim = 256;
+            const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+            const w = Math.max(1, Math.round((img.width || maxDim) * scale));
+            const h = Math.max(1, Math.round((img.height || maxDim) * scale));
+            const canvas = document.createElement('canvas');
+            canvas.width = w;
+            canvas.height = h;
+            const c = canvas.getContext('2d');
+            c.drawImage(img, 0, 0, w, h);
+            const out = canvas.toDataURL('image/png');
+            resolve(out);
+          } catch (_) {
+            if (rawUrl.length <= 1_400_000) resolve(rawUrl);
+            else reject(new Error('Could not resize image. Please use a smaller logo.'));
+          }
+        };
+        img.src = rawUrl;
+      };
+      reader.readAsDataURL(file);
+    });
   }
 
   function toast(message, type = 'info') {
@@ -366,6 +418,8 @@
       render,
       openProductModal,
       openContactModal,
+      businessLogoSrc,
+      hasCustomLogo,
     };
   }
 
@@ -467,13 +521,15 @@
       const w = state.setupWizard;
 
       if (w.step === 1) {
+        const previewSrc = w.logo_data_url || '/assets/logo.png';
+        const isCustom = Boolean(w.logo_data_url);
         app.innerHTML = `
           <div class="auth-page">
             <div class="auth-card" style="max-width:540px;">
               <div class="auth-brand">
-                <img src="/assets/logo.png" alt="Bizzy logo" class="brand-logo" />
+                <img src="${esc(previewSrc)}" alt="Business logo" class="brand-logo ${isCustom ? 'is-custom' : ''}" id="setup-brand-logo" />
                 <div>
-                  <h1>Bizzy</h1>
+                  <h1>${esc(w.company_name || 'Bizzy')}</h1>
                   <p>Open-Source Business Management · Cash, M-Pesa &amp; Bank</p>
                 </div>
               </div>
@@ -483,8 +539,22 @@
                 <div class="wizard-step"><span class="wizard-step-num">2</span> Choose Your Modules</div>
               </div>
               <h2 class="auth-title">Create your workspace</h2>
-              <p class="auth-subtitle">Start with your business details and administrator account. Next, you'll pick only the business modules you want installed.</p>
+              <p class="auth-subtitle">Start with your business profile, logo, and administrator account. Next, you'll pick only the business modules you want installed.</p>
               <form id="setup-step1-form" class="form-grid">
+                <div class="form-field full">
+                  <label>Business Logo / Profile Image (optional)</label>
+                  <div class="logo-upload-row">
+                    <img src="${esc(previewSrc)}" alt="Business logo preview" class="logo-upload-preview ${isCustom ? 'is-custom' : ''}" id="setup-logo-preview" title="Click to upload business logo" />
+                    <div style="flex:1;min-width:0;">
+                      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                        <button type="button" class="btn btn-secondary btn-sm" id="setup-logo-upload-btn">${isCustom ? 'Change Logo' : 'Upload Logo'}</button>
+                        ${isCustom ? '<button type="button" class="btn btn-ghost btn-sm" id="setup-logo-remove-btn">Remove</button>' : ''}
+                      </div>
+                      <div style="font-size:11.5px;color:var(--text-muted);margin-top:5px;">PNG, JPG, or WebP · Shown on the navbar, invoices &amp; receipts</div>
+                    </div>
+                    <input type="file" id="setup-logo-input" accept="image/png,image/jpeg,image/webp,image/gif" style="display:none;" />
+                  </div>
+                </div>
                 <div class="form-field full">
                   <label>Company / Business Name</label>
                   <input class="input" name="company_name" required value="${esc(w.company_name)}" placeholder="e.g. Savannah Ventures Ltd" />
@@ -527,15 +597,42 @@
           </div>
         `;
 
-        document.getElementById('setup-step1-form').onsubmit = (e) => {
-          e.preventDefault();
-          const fd = new FormData(e.target);
+        const formEl = document.getElementById('setup-step1-form');
+        const syncWizardDraft = () => {
+          const fd = new FormData(formEl);
           w.company_name = String(fd.get('company_name') || '').trim();
           w.currency_preset = String(fd.get('currency_preset') || 'KES|Ksh ');
           w.default_tax_rate = String(fd.get('default_tax_rate') || '0');
           w.full_name = String(fd.get('full_name') || '').trim();
           w.email = String(fd.get('email') || '').trim();
           w.password = String(fd.get('password') || '');
+        };
+
+        const fileInput = document.getElementById('setup-logo-input');
+        const pickLogo = () => fileInput.click();
+        document.getElementById('setup-logo-upload-btn').onclick = pickLogo;
+        document.getElementById('setup-logo-preview').onclick = pickLogo;
+        fileInput.onchange = async (e) => {
+          const file = e.target.files?.[0];
+          if (!file) return;
+          syncWizardDraft();
+          try {
+            w.logo_data_url = await readLogoFileToDataUrl(file);
+            toast('Business logo uploaded!', 'success');
+            renderAuthScreen();
+          } catch (err) {
+            toast(err.message, 'error');
+          }
+        };
+        document.getElementById('setup-logo-remove-btn')?.addEventListener('click', () => {
+          syncWizardDraft();
+          w.logo_data_url = '';
+          renderAuthScreen();
+        });
+
+        formEl.onsubmit = (e) => {
+          e.preventDefault();
+          syncWizardDraft();
           w.step = 2;
           renderAuthScreen();
         };
@@ -552,7 +649,7 @@
         <div class="auth-page">
           <div class="auth-card" style="max-width:760px;">
             <div class="auth-brand">
-              <img src="/assets/logo.png" alt="Bizzy logo" class="brand-logo" />
+              <img src="${esc(w.logo_data_url || '/assets/logo.png')}" alt="Business logo" class="brand-logo ${w.logo_data_url ? 'is-custom' : ''}" />
               <div>
                 <h1>${esc(w.company_name || 'Bizzy')}</h1>
                 <p>Choose only the business apps you need — you can install or remove apps anytime</p>
@@ -648,6 +745,7 @@
             method: 'POST',
             body: JSON.stringify({
               company_name: w.company_name,
+              logo_data_url: w.logo_data_url || '',
               currency_code,
               currency_symbol,
               default_tax_rate: parseFloat(w.default_tax_rate || '0') || 0,
@@ -681,7 +779,7 @@
       <div class="auth-page">
         <div class="auth-card">
           <div class="auth-brand">
-            <img src="/assets/logo.png" alt="Bizzy logo" class="brand-logo" />
+            <img src="${esc(businessLogoSrc())}" alt="${esc(state.settings.company_name || 'Bizzy')} logo" class="brand-logo ${hasCustomLogo() ? 'is-custom' : ''}" />
             <div>
               <h1>${esc(state.settings.company_name || 'Bizzy')}</h1>
               <p>Powered by Bizzy Open-Source BMS</p>
@@ -771,7 +869,7 @@
       <div class="switcher-page">
         <header class="switcher-topbar">
           <div class="switcher-brand">
-            <img src="/assets/logo.png" alt="Bizzy" class="brand-logo" />
+            <img src="${esc(businessLogoSrc())}" alt="${esc(state.settings.company_name || 'Bizzy')}" class="brand-logo ${hasCustomLogo() ? 'is-custom' : ''}" />
             <div>
               <div style="font-weight:800;font-size:15.5px;letter-spacing:-0.01em;">${esc(state.settings.company_name || 'Bizzy')}</div>
               <div style="font-size:12px;color:var(--text-muted);">App Switcher · ${enabledMods.length} business module${enabledMods.length === 1 ? '' : 's'} installed</div>
@@ -1023,7 +1121,7 @@
             <button class="waffle-btn" id="open-app-switcher-btn" title="App Switcher (Alt+A)" aria-label="App Switcher">
               ${ICONS.waffle}
             </button>
-            <img src="/assets/logo.png" alt="Bizzy" class="brand-logo" style="width:36px;height:36px;" />
+            <img src="${esc(businessLogoSrc())}" alt="${esc(state.settings.company_name || 'Bizzy')}" class="brand-logo ${hasCustomLogo() ? 'is-custom' : ''}" style="width:36px;height:36px;" />
             <div class="brand-meta">
               <div class="brand-name">${esc(state.settings.company_name || 'Bizzy')}</div>
               <div class="brand-sub">Bizzy · ${esc(state.settings.currency_code)}</div>
@@ -1053,6 +1151,10 @@
           <header class="topbar">
             <div class="topbar-left">
               <button class="menu-btn" id="mobile-menu-btn" aria-label="Menu">${ICONS.menu}</button>
+              <button type="button" class="topbar-brand-btn" id="topbar-brand-btn" title="${esc(state.settings.company_name || 'Bizzy')} — Switch Apps">
+                <img src="${esc(businessLogoSrc())}" alt="${esc(state.settings.company_name || 'Bizzy')}" class="brand-logo topbar-brand-logo ${hasCustomLogo() ? 'is-custom' : ''}" />
+                <span>${esc(state.settings.company_name || 'Bizzy')}</span>
+              </button>
               <select class="context-select" id="topbar-context-switch" aria-label="Switch business context">
                 <option value="apps">⊞ All Apps (Home)</option>
                 <option value="dashboard" ${!isModContext && state.route !== 'apps_store' ? 'selected' : ''}>Finance &amp; Core HQ</option>
@@ -1085,6 +1187,7 @@
 
     // Wire shell handlers
     document.getElementById('open-app-switcher-btn').onclick = () => navigate('apps');
+    document.getElementById('topbar-brand-btn').onclick = () => navigate('apps');
     document.getElementById('topbar-context-switch').onchange = (e) => navigate(e.target.value);
     document.querySelectorAll('[data-nav]').forEach((btn) => {
       btn.onclick = () => navigate(btn.dataset.nav);
@@ -1948,7 +2051,7 @@
         <div class="invoice-sheet">
           <div class="invoice-sheet-header">
             <div class="invoice-brand-row">
-              <img src="/assets/logo.png" alt="Bizzy" class="brand-logo" />
+              <img src="${esc(businessLogoSrc())}" alt="${esc(s.company_name)}" class="brand-logo ${hasCustomLogo() ? 'is-custom' : ''}" />
               <div>
                 <h2 style="margin:0;font-size:22px;">${esc(s.company_name)}</h2>
                 ${s.tagline ? `<div style="color:#64748b;font-size:13px;">${esc(s.tagline)}</div>` : ''}
@@ -3110,6 +3213,22 @@
           <div class="card-body">
             <form id="settings-form" class="form-grid">
               <div class="form-field full">
+                <label>Business Logo / Profile Image</label>
+                <div class="logo-upload-row">
+                  <img src="${esc(businessLogoSrc())}" alt="${esc(s.company_name)}" class="logo-upload-preview ${hasCustomLogo() ? 'is-custom' : ''}" id="settings-logo-preview" title="${isAdmin ? 'Click to upload business logo' : ''}" />
+                  <div style="flex:1;min-width:0;">
+                    ${isAdmin ? `
+                      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+                        <button type="button" class="btn btn-secondary btn-sm" id="settings-logo-upload-btn">${hasCustomLogo() ? 'Change Logo' : 'Upload Logo'}</button>
+                        ${hasCustomLogo() ? '<button type="button" class="btn btn-ghost btn-sm" id="settings-logo-remove-btn">Remove</button>' : ''}
+                      </div>
+                      <div style="font-size:11.5px;color:var(--text-muted);margin-top:5px;">PNG, JPG, or WebP · Displayed live on the navbar, invoices &amp; receipts</div>
+                    ` : '<div style="font-size:12px;color:var(--text-muted);">Only administrators can change the business logo.</div>'}
+                  </div>
+                  <input type="file" id="settings-logo-input" accept="image/png,image/jpeg,image/webp,image/gif" style="display:none;" />
+                </div>
+              </div>
+              <div class="form-field full">
                 <label>Company Name</label>
                 <input class="input" name="company_name" required value="${esc(s.company_name)}" ${isAdmin ? '' : 'disabled'} />
               </div>
@@ -3253,6 +3372,52 @@
           toast(err.message, 'error');
         }
       };
+
+      const saveSettingsLogo = async (logoDataUrl, msg) => {
+        const form = document.getElementById('settings-form');
+        const fd = new FormData(form);
+        try {
+          state.settings = await api('/settings', {
+            method: 'PUT',
+            body: JSON.stringify({
+              company_name: fd.get('company_name') || s.company_name,
+              tagline: fd.get('tagline'),
+              logo_data_url: logoDataUrl,
+              email: fd.get('email'),
+              phone: fd.get('phone'),
+              address: fd.get('address'),
+              tax_id: fd.get('tax_id'),
+              invoice_prefix: fd.get('invoice_prefix'),
+              currency_code: fd.get('currency_code'),
+              currency_symbol: fd.get('currency_symbol'),
+              default_tax_rate: parseFloat(fd.get('default_tax_rate') || '0') || 0,
+              payment_terms_days: parseInt(fd.get('payment_terms_days') || '30', 10) || 30,
+            }),
+          });
+          toast(msg, 'success');
+          render();
+        } catch (err) {
+          toast(err.message, 'error');
+        }
+      };
+
+      const setLogoInput = document.getElementById('settings-logo-input');
+      const pickSetLogo = () => setLogoInput.click();
+      document.getElementById('settings-logo-upload-btn')?.addEventListener('click', pickSetLogo);
+      document.getElementById('settings-logo-preview')?.addEventListener('click', pickSetLogo);
+      setLogoInput?.addEventListener('change', async (e) => {
+        const file = e.target.files?.[0];
+        if (!file) return;
+        try {
+          const dataUrl = await readLogoFileToDataUrl(file);
+          await saveSettingsLogo(dataUrl, 'Business logo updated across workspace!');
+        } catch (err) {
+          toast(err.message, 'error');
+        }
+      });
+      document.getElementById('settings-logo-remove-btn')?.addEventListener('click', async () => {
+        await saveSettingsLogo('', 'Business logo removed.');
+      });
 
       document.getElementById('settings-form').onsubmit = async (e) => {
         e.preventDefault();

@@ -515,6 +515,13 @@ const MIGRATIONS: &[Migration] = &[
         );
     "#,
     },
+    Migration {
+        version: 4,
+        name: "business_logo",
+        sql: r#"
+        ALTER TABLE settings ADD COLUMN logo_data_url TEXT NOT NULL DEFAULT '';
+    "#,
+    },
 ];
 
 pub fn run(conn: &mut Connection) -> rusqlite::Result<()> {
