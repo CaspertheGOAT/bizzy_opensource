@@ -9,7 +9,7 @@ COPY Cargo.toml Cargo.lock ./
 RUN mkdir -p src web \
     && echo "pub fn _placeholder() {}" > src/lib.rs \
     && echo "fn main() {}" > src/main.rs \
-    && touch web/index.html web/styles.css web/app.js web/favicon.svg \
+    && touch web/index.html web/styles.css web/app.js web/modules.js web/logo.png \
     && cargo build --release --locked \
     && rm -rf src web
 

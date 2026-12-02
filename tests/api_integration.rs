@@ -249,7 +249,7 @@ async fn full_business_lifecycle_and_financial_dashboard() {
         30000
     );
 
-    // 10. Verify embedded Web UI serves cleanly
+    // 10. Verify embedded Web UI & logo serve cleanly
     let req = Request::builder().uri("/").body(Body::empty()).unwrap();
     let resp = app.clone().oneshot(req).await.unwrap();
     assert_eq!(resp.status(), StatusCode::OK);
@@ -263,6 +263,19 @@ async fn full_business_lifecycle_and_financial_dashboard() {
     )
     .unwrap();
     assert!(html.contains("Bizzy"));
+
+    let logo_req = Request::builder()
+        .uri("/assets/logo.png")
+        .body(Body::empty())
+        .unwrap();
+    let logo_resp = app.clone().oneshot(logo_req).await.unwrap();
+    assert_eq!(logo_resp.status(), StatusCode::OK);
+    assert_eq!(
+        logo_resp.headers().get(header::CONTENT_TYPE).unwrap(),
+        "image/png"
+    );
+    let logo_bytes = logo_resp.into_body().collect().await.unwrap().to_bytes();
+    assert!(logo_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
 }
 
 #[tokio::test]
@@ -300,4 +313,631 @@ async fn demo_data_seeder_populates_dashboard() {
     assert!(dash["kpis"]["overdue_invoice_count"].as_i64().unwrap() >= 1);
     assert!(dash["kpis"]["low_stock_count"].as_i64().unwrap() >= 1);
     assert_eq!(dash["monthly_cash_flow"].as_array().unwrap().len(), 6);
+}
+
+#[tokio::test]
+async fn all_eight_industry_modules_and_money_accounts_work_end_to_end() {
+    let app = test_app();
+
+    // Setup workspace with all 8 industry modules enabled
+    let all_mods = json!([
+        "retail",
+        "wholesale",
+        "restaurant",
+        "hotel",
+        "service",
+        "courier",
+        "real_estate",
+        "manufacturing"
+    ]);
+    let (status, setup) = send_json(
+        &app,
+        Method::POST,
+        "/api/auth/setup",
+        None,
+        Some(json!({
+            "company_name": "Savannah Group Ltd",
+            "currency_code": "KES",
+            "currency_symbol": "Ksh ",
+            "primary_module": "retail",
+            "enabled_modules": all_mods,
+            "full_name": "Wanjiku Owner",
+            "email": "owner@savannah.example",
+            "password": "password1234",
+            "load_demo_data": true
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let token = setup["token"].as_str().unwrap().to_string();
+    assert_eq!(setup["settings"]["primary_module"], "retail");
+    assert_eq!(
+        setup["settings"]["enabled_modules"]
+            .as_array()
+            .unwrap()
+            .len(),
+        8
+    );
+
+    // 1. Verify module catalog lists all 8 modules enabled
+    let (status, mods) = send_json(&app, Method::GET, "/api/modules", Some(&token), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(mods.as_array().unwrap().len(), 8);
+
+    // 2. Retail PoS split payment (Cash + M-Pesa) + atomic stock deduction + return guard
+    let (status, prod) = send_json(
+        &app,
+        Method::POST,
+        "/api/products",
+        Some(&token),
+        Some(json!({
+            "sku": "RTL-TEST-1",
+            "name": "Wireless Earbuds",
+            "kind": "product",
+            "unit_cost_cents": 150000,
+            "unit_price_cents": 300000,
+            "wholesale_price_cents": 250000,
+            "pack_size": 10,
+            "pack_name": "Carton",
+            "price_breaks": [{"min_qty": 20, "unit_price_cents": 220000}],
+            "stock_qty": 50,
+            "reorder_level": 5
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let prod_id = prod["id"].as_str().unwrap().to_string();
+
+    let (status, retail_sale) = send_json(
+        &app,
+        Method::POST,
+        "/api/modules/retail/sales",
+        Some(&token),
+        Some(json!({
+            "items": [{
+                "product_id": prod_id,
+                "name": "Wireless Earbuds",
+                "quantity": 2,
+                "unit_price_cents": 300000
+            }],
+            "payments": [
+                {"account": "Cash", "amount_cents": 200000},
+                {"account": "Mpesa", "amount_cents": 400000, "mpesa_code": "UB99TEST01"}
+            ]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(retail_sale["payment_summary"], "Split");
+    let sale_id = retail_sale["id"].as_str().unwrap().to_string();
+
+    // Return sale once -> succeeds & restores stock; second return -> 409 Conflict
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/modules/retail/sales/{sale_id}/return"),
+        Some(&token),
+        Some(json!({"refund_account": "Cash", "restock": true, "reason": "Wrong color"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/modules/retail/sales/{sale_id}/return"),
+        Some(&token),
+        Some(json!({"refund_account": "Cash", "restock": true, "reason": "Duplicate"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // 3. Wholesale Bulk PoS price break (20 units -> 220000/u = 4,400,000) + quotation conversion
+    let (status, quote) = send_json(
+        &app,
+        Method::POST,
+        "/api/modules/wholesale/quotations",
+        Some(&token),
+        Some(json!({
+            "customer_name": "Kasarani Mart",
+            "items": [{
+                "product_id": prod_id,
+                "name": "Wireless Earbuds",
+                "quantity_units": 20,
+                "pack_size": 10,
+                "pack_name": "Carton"
+            }]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(quote["total_cents"], 4400000);
+    let quote_id = quote["id"].as_str().unwrap().to_string();
+
+    let (status, conv) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/modules/wholesale/quotations/{quote_id}/convert"),
+        Some(&token),
+        Some(json!({
+            "on_credit": false,
+            "payments": [{"account": "Bank", "amount_cents": 4400000}]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(conv["module"], "wholesale");
+
+    // 4. Money Accounts Transfer (Bank -> Cash) + Overdraft rejection
+    let (status, transfer) = send_json(
+        &app,
+        Method::POST,
+        "/api/money/transfer",
+        Some(&token),
+        Some(json!({
+            "from_account": "Bank",
+            "to_account": "Cash",
+            "amount_cents": 100000,
+            "fee_cents": 5000,
+            "notes": "Petty cash float"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert!(transfer["accounts"]["total_cents"].as_i64().unwrap() > 0);
+
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/money/transfer",
+        Some(&token),
+        Some(json!({
+            "from_account": "Cash",
+            "to_account": "Bank",
+            "amount_cents": 999999999999_i64
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // 5. Restaurant Open Tab -> Kitchen Advance -> Settle Tab (idempotent)
+    let (status, ord) = send_json(
+        &app,
+        Method::POST,
+        "/api/modules/restaurant/orders",
+        Some(&token),
+        Some(json!({
+            "table_label": "Table 7",
+            "waiter_name": "Grace",
+            "pay_now": false,
+            "items": [{"name": "Nyama Choma", "quantity": 1, "unit_price_cents": 180000}]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let ord_id = ord["id"].as_str().unwrap().to_string();
+
+    let (status, ord) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/modules/restaurant/orders/{ord_id}/advance"),
+        Some(&token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(ord["order_status"], "preparing");
+
+    let (status, settled) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/modules/restaurant/orders/{ord_id}/settle"),
+        Some(&token),
+        Some(json!({"payments": [{"account": "Mpesa", "amount_cents": 180000, "mpesa_code": "UB55REST01"}]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(settled["payment_status"], "paid");
+    // Double settle must fail with 409
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/modules/restaurant/orders/{ord_id}/settle"),
+        Some(&token),
+        Some(json!({"payments": [{"account": "Cash", "amount_cents": 180000}]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // 6. Hotel date-overlap double-booking protection + checkout -> requires_cleaning
+    let (status, room) = send_json(
+        &app,
+        Method::POST,
+        "/api/modules/hotel/rooms",
+        Some(&token),
+        Some(json!({
+            "room_number": "404",
+            "room_type": "Suite",
+            "price_per_night_cents": 1000000
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let room_id = room["id"].as_str().unwrap().to_string();
+
+    let (status, booking) = send_json(
+        &app,
+        Method::POST,
+        "/api/modules/hotel/bookings",
+        Some(&token),
+        Some(json!({
+            "room_id": room_id,
+            "guest_name": "Guest One",
+            "check_in_date": "2026-12-10",
+            "check_out_date": "2026-12-12",
+            "check_in_now": true,
+            "payments": [{"account": "Bank", "amount_cents": 1000000}]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(booking["balance_cents"], 1000000);
+    let booking_id = booking["id"].as_str().unwrap().to_string();
+
+    // Overlapping booking must be rejected with 409 Conflict
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/modules/hotel/bookings",
+        Some(&token),
+        Some(json!({
+            "room_id": room_id,
+            "guest_name": "Overlapping Guest",
+            "check_in_date": "2026-12-11",
+            "check_out_date": "2026-12-13",
+            "check_in_now": false
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // Checkout with remaining balance settles & sends room to housekeeping
+    let (status, co) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/modules/hotel/bookings/{booking_id}/check-out"),
+        Some(&token),
+        Some(json!({"payments": [{"account": "Mpesa", "amount_cents": 1000000}]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(co["status"], "checked_out");
+
+    // 7. Service Appointment -> Complete & Charge -> logs commission
+    let (status, appt) = send_json(
+        &app,
+        Method::POST,
+        "/api/modules/service/appointments",
+        Some(&token),
+        Some(json!({
+            "client_name": "Client A",
+            "service_name": "Brake Overhaul",
+            "price_cents": 500000,
+            "staff_name": "Mechanic Joe",
+            "commission_rate": 20.0,
+            "scheduled_at": "2026-12-03 09:00"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let appt_id = appt["id"].as_str().unwrap().to_string();
+    let (status, completed) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/modules/service/appointments/{appt_id}/complete"),
+        Some(&token),
+        Some(json!({"payments": [{"account": "Cash", "amount_cents": 500000}]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(completed["appointment"]["status"], "completed");
+
+    // 8. Courier COD Dispatch -> Deliver & Collect COD (idempotent)
+    let (status, sh) = send_json(
+        &app,
+        Method::POST,
+        "/api/modules/courier/shipments",
+        Some(&token),
+        Some(json!({
+            "sender_name": "Shop A",
+            "recipient_name": "Buyer B",
+            "origin": "CBD",
+            "destination": "Karen",
+            "package_desc": "Shoes",
+            "fee_cents": 50000,
+            "payment_mode": "pay_on_delivery"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert!(sh["tracking_id"].as_str().unwrap().starts_with("BZY-COU-"));
+    let sh_id = sh["id"].as_str().unwrap().to_string();
+
+    let (status, deliv) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/modules/courier/shipments/{sh_id}/deliver"),
+        Some(&token),
+        Some(json!({"payments": [{"account": "Mpesa", "amount_cents": 50000, "mpesa_code": "UB77COD01"}]})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(deliv["delivery_status"], "delivered");
+    assert_eq!(deliv["payment_status"], "paid");
+
+    // 9. Real Estate Property -> Unit -> Lease -> Collect Rent -> Terminate
+    let (status, re_ov) = send_json(
+        &app,
+        Method::GET,
+        "/api/modules/real_estate/overview",
+        Some(&token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let lease_id = re_ov["leases"][0]["id"].as_str().unwrap().to_string();
+    let old_paid_until = re_ov["leases"][0]["paid_until"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let rent = re_ov["leases"][0]["monthly_rent_cents"].as_i64().unwrap();
+    let (status, collected) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/modules/real_estate/leases/{lease_id}/collect-rent"),
+        Some(&token),
+        Some(
+            json!({"amount_cents": rent, "payments": [{"account": "Bank", "amount_cents": rent}]}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_ne!(collected["paid_until"].as_str().unwrap(), old_paid_until);
+
+    // 10. Manufacturing MO QC Gate Pass + Quick Log Batch
+    let (status, mfg_ov) = send_json(
+        &app,
+        Method::GET,
+        "/api/modules/manufacturing/overview",
+        Some(&token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let mo_id = mfg_ov["orders"][0]["id"].as_str().unwrap().to_string();
+    let (status, done_mo) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/modules/manufacturing/orders/{mo_id}/complete"),
+        Some(&token),
+        Some(json!({"decision": "pass", "scrap_qty": 0.0, "overhead_account": "Cash"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(done_mo["status"], "done");
+    assert!(done_mo["unit_cost_cents"].as_i64().unwrap() > 0);
+}
+
+#[tokio::test]
+async fn realtime_db_driven_workspace_has_zero_static_data() {
+    let db = Database::open_in_memory().expect("in-memory db");
+    let mut rx = db.subscribe_changes();
+    let config = Config {
+        host: "127.0.0.1".to_string(),
+        port: 0,
+        database_path: std::path::PathBuf::from(":memory:"),
+        session_ttl_days: 7,
+        cookie_secure: false,
+        dev_assets_dir: None,
+        seed_demo_on_boot: false,
+    };
+    let app = build_router(AppState::new(db.clone(), config));
+
+    // Setup clean workspace with only Restaurant & Hotel enabled and zero demo data
+    let (status, setup) = send_json(
+        &app,
+        Method::POST,
+        "/api/auth/setup",
+        None,
+        Some(json!({
+            "company_name": "Live Coast Hospitality",
+            "currency_code": "KES",
+            "currency_symbol": "Ksh ",
+            "primary_module": "restaurant",
+            "enabled_modules": ["restaurant", "hotel"],
+            "full_name": "Amara Njoroge",
+            "email": "amara@livecoast.example",
+            "password": "password1234",
+            "load_demo_data": false
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let token = setup["token"].as_str().unwrap().to_string();
+
+    // Real-time DB change broadcast should have fired from setup writes
+    let seq = rx.try_recv().expect("expected DB change event after setup");
+    assert!(seq >= 1);
+
+    // 1. Fresh dashboard must have zero static data everywhere
+    let (status, dash) = send_json(&app, Method::GET, "/api/dashboard", Some(&token), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(dash["money_accounts"]["total_cents"], 0);
+    assert_eq!(dash["kpis"]["revenue_cents"], 0);
+    assert_eq!(dash["kpis"]["expenses_cents"], 0);
+    assert_eq!(dash["kpis"]["total_contacts_count"], 0);
+    assert_eq!(dash["kpis"]["total_products_count"], 0);
+    assert_eq!(dash["kpis"]["total_invoices_count"], 0);
+    assert_eq!(dash["kpis"]["total_transactions_count"], 0);
+    assert_eq!(dash["module_stats"]["restaurant"]["badge"], "");
+    assert_eq!(dash["module_stats"]["hotel"]["badge"], "");
+
+    // 2. Transaction categories start completely empty (no hardcoded static categories)
+    let (status, cats) = send_json(
+        &app,
+        Method::GET,
+        "/api/transactions/categories",
+        Some(&token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(cats["income"].as_array().unwrap().len(), 0);
+    assert_eq!(cats["expense"].as_array().unwrap().len(), 0);
+
+    // 3. Restaurant tables & menu start empty in DB
+    let (status, rest) = send_json(
+        &app,
+        Method::GET,
+        "/api/modules/restaurant/overview",
+        Some(&token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(rest["tables"].as_array().unwrap().len(), 0);
+    assert_eq!(rest["menu"].as_array().unwrap().len(), 0);
+
+    // 4. Add a real DB dining table + dish + open-tab order -> live table occupancy & module_stats update
+    let (status, tbl) = send_json(
+        &app,
+        Method::POST,
+        "/api/modules/restaurant/tables",
+        Some(&token),
+        Some(json!({"label": "Terrace 1", "seats": 6, "zone": "Outdoor"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let table_id = tbl["id"].as_str().unwrap().to_string();
+
+    let (status, dish) = send_json(
+        &app,
+        Method::POST,
+        "/api/modules/restaurant/menu",
+        Some(&token),
+        Some(json!({"name": "Grilled Tilapia", "category": "Seafood", "price_cents": 120000})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (status, _ord) = send_json(
+        &app,
+        Method::POST,
+        "/api/modules/restaurant/orders",
+        Some(&token),
+        Some(json!({
+            "table_label": "Terrace 1",
+            "pay_now": false,
+            "items": [{
+                "product_id": dish["id"],
+                "name": "Grilled Tilapia",
+                "quantity": 2,
+                "unit_price_cents": 120000
+            }]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (status, rest_after) = send_json(
+        &app,
+        Method::GET,
+        "/api/modules/restaurant/overview",
+        Some(&token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(rest_after["tables"][0]["label"], "Terrace 1");
+    assert_eq!(rest_after["tables"][0]["active_orders"], 1);
+    assert_eq!(rest_after["tables"][0]["open_tab_cents"], 240000);
+
+    // 5. Record a real expense with a custom category -> shows up live in /api/transactions/categories
+    let today = chrono::Utc::now()
+        .date_naive()
+        .format("%Y-%m-%d")
+        .to_string();
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/transactions",
+        Some(&token),
+        Some(json!({
+            "kind": "expense",
+            "category": "Fresh Seafood Supply",
+            "description": "Morning fish market",
+            "amount_cents": 45000,
+            "tx_date": today,
+            "account": "Cash",
+            "module": "restaurant"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (status, cats_after) = send_json(
+        &app,
+        Method::GET,
+        "/api/transactions/categories",
+        Some(&token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(cats_after["expense"], json!(["Fresh Seafood Supply"]));
+
+    // 6. Live dashboard module_stats immediately reflects the active restaurant order
+    let (status, dash_after) =
+        send_json(&app, Method::GET, "/api/dashboard", Some(&token), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        dash_after["module_stats"]["restaurant"]["badge"],
+        "1 active"
+    );
+    assert_eq!(dash_after["kpis"]["total_transactions_count"], 1);
+    assert_eq!(dash_after["money_accounts"]["cash_cents"], -45000);
+
+    // 7. Delete table & verify SSE endpoint rejects unauthenticated and opens text/event-stream when authenticated
+    let (status, _) = send_json(
+        &app,
+        Method::DELETE,
+        &format!("/api/modules/restaurant/tables/{table_id}"),
+        Some(&token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let unauth_req = Request::builder()
+        .uri("/api/events")
+        .body(Body::empty())
+        .unwrap();
+    let unauth_resp = app.clone().oneshot(unauth_req).await.unwrap();
+    assert_eq!(unauth_resp.status(), StatusCode::UNAUTHORIZED);
+
+    let sse_req = Request::builder()
+        .uri("/api/events")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::empty())
+        .unwrap();
+    let sse_resp = app.clone().oneshot(sse_req).await.unwrap();
+    assert_eq!(sse_resp.status(), StatusCode::OK);
+    assert!(
+        sse_resp
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .contains("text/event-stream")
+    );
 }

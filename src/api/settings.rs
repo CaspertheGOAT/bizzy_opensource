@@ -13,11 +13,12 @@ use crate::AppState;
 use crate::auth::{AdminUser, AuthUser, hash_password, verify_password};
 use crate::db::seed;
 use crate::error::{AppError, AppResult};
-use crate::models::{BusinessSettings, User};
+use crate::models::{ALL_MODULE_IDS, BusinessSettings, User};
 
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/", get(get_settings).put(update_settings))
+        .route("/modules", put(update_modules))
         .route("/users", get(list_users).post(create_user))
         .route("/users/{id}", put(update_user).delete(delete_user))
         .route("/password", post(change_own_password))
@@ -451,14 +452,75 @@ fn export_table_rows(conn: &Connection, sql: &str) -> AppResult<Vec<Value>> {
     Ok(out)
 }
 
+#[derive(Debug, Deserialize)]
+struct UpdateModulesRequest {
+    primary_module: String,
+    enabled_modules: Vec<String>,
+    #[serde(default)]
+    seed_missing_demo: bool,
+}
+
+async fn update_modules(
+    AdminUser(admin): AdminUser,
+    State(state): State<AppState>,
+    Json(payload): Json<UpdateModulesRequest>,
+) -> AppResult<Json<BusinessSettings>> {
+    let (primary, enabled) = normalize_modules(&payload.primary_module, &payload.enabled_modules)?;
+    let enabled_json = serde_json::to_string(&enabled)
+        .map_err(|e| AppError::internal(format!("Failed to serialize modules: {e}")))?;
+
+    let settings = state
+        .db
+        .with_conn(move |conn| {
+            let now = Utc::now().to_rfc3339();
+            conn.execute(
+                "UPDATE settings SET primary_module = ?1, enabled_modules = ?2, updated_at = ?3 WHERE id = 1",
+                params![primary, enabled_json, now],
+            )?;
+            if payload.seed_missing_demo {
+                seed::seed_enabled_modules(conn, &enabled, Some(&admin.id))?;
+            }
+            fetch_settings(conn)
+        })
+        .await?;
+
+    Ok(Json(settings))
+}
+
+pub fn normalize_modules(primary: &str, enabled: &[String]) -> AppResult<(String, Vec<String>)> {
+    let primary_norm = primary.trim().to_lowercase();
+    if !ALL_MODULE_IDS.contains(&primary_norm.as_str()) {
+        return Err(AppError::bad_request(format!(
+            "Invalid primary module '{primary}'. Valid modules: {}",
+            ALL_MODULE_IDS.join(", ")
+        )));
+    }
+    let mut out = vec![primary_norm.clone()];
+    for m in enabled {
+        let norm = m.trim().to_lowercase();
+        if ALL_MODULE_IDS.contains(&norm.as_str()) && !out.contains(&norm) {
+            out.push(norm);
+        }
+    }
+    Ok((primary_norm, out))
+}
+
 pub fn fetch_settings(conn: &Connection) -> AppResult<BusinessSettings> {
     let settings = conn.query_row(
         "SELECT company_name, tagline, email, phone, address, tax_id, currency_code, currency_symbol,
-                default_tax_rate, invoice_prefix, payment_terms_days, fiscal_year_start_month, updated_at
+                default_tax_rate, invoice_prefix, payment_terms_days, fiscal_year_start_month,
+                primary_module, enabled_modules, updated_at
          FROM settings
          WHERE id = 1",
         [],
         |r| {
+            let primary_module: String = r.get(12)?;
+            let enabled_raw: String = r.get(13)?;
+            let mut enabled_modules: Vec<String> =
+                serde_json::from_str(&enabled_raw).unwrap_or_else(|_| vec![primary_module.clone()]);
+            if !enabled_modules.contains(&primary_module) {
+                enabled_modules.insert(0, primary_module.clone());
+            }
             Ok(BusinessSettings {
                 company_name: r.get(0)?,
                 tagline: r.get(1)?,
@@ -472,7 +534,9 @@ pub fn fetch_settings(conn: &Connection) -> AppResult<BusinessSettings> {
                 invoice_prefix: r.get(9)?,
                 payment_terms_days: r.get(10)?,
                 fiscal_year_start_month: r.get(11)?,
-                updated_at: r.get(12)?,
+                primary_module,
+                enabled_modules,
+                updated_at: r.get(14)?,
             })
         },
     )?;

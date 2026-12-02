@@ -6,15 +6,33 @@
     authenticated: false,
     user: null,
     settings: {
-      company_name: 'Bizzy Workspace',
-      currency_code: 'USD',
-      currency_symbol: '$',
+      company_name: '',
+      currency_code: '',
+      currency_symbol: '',
       default_tax_rate: 0,
       invoice_prefix: 'INV',
       payment_terms_days: 30,
+      primary_module: '',
+      enabled_modules: [],
     },
-    route: 'dashboard',
+    route: 'apps',
     period: 'last_6_months',
+    moduleFilter: 'all',
+    switcherQuery: '',
+    liveConnected: false,
+    lastSyncTs: null,
+    categories: { income: [], expense: [] },
+    setupWizard: {
+      step: 1,
+      company_name: '',
+      currency_preset: 'KES|Ksh ',
+      default_tax_rate: '0',
+      full_name: '',
+      email: '',
+      password: '',
+      selectedModules: [],
+      primaryModule: '',
+    },
     dashboard: null,
     invoices: [],
     transactions: [],
@@ -26,6 +44,7 @@
       invoiceStatus: 'all',
       invoiceQ: '',
       txKind: 'all',
+      txAccount: 'all',
       txQ: '',
       contactKind: 'all',
       contactQ: '',
@@ -36,38 +55,19 @@
     sidebarOpen: false,
   };
 
-  const EXPENSE_CATEGORIES = [
-    'Payroll & Contractors',
-    'Office & Facilities',
-    'Software & Cloud',
-    'Inventory & Supplies',
-    'Marketing',
-    'Travel & Meals',
-    'Professional Services',
-    'Utilities',
-    'Insurance',
-    'Taxes & Fees',
-    'Other Expense',
-  ];
-
-  const INCOME_CATEGORIES = [
-    'Invoice Payment',
-    'Direct Sales',
-    'Consulting & Services',
-    'Retainer Fee',
-    'Interest & Rebates',
-    'Other Income',
-  ];
+  let eventSource = null;
+  let sseRefreshTimer = null;
+  let pendingLiveRefresh = false;
 
   const CHART_COLORS = [
-    '#4f46e5',
+    '#1d4ed8',
+    '#06b6d4',
     '#0ea5e9',
+    '#14b8a6',
+    '#2563eb',
+    '#22d3ee',
     '#10b981',
     '#f59e0b',
-    '#ec4899',
-    '#8b5cf6',
-    '#14b8a6',
-    '#ef4444',
   ];
 
   const ICONS = {
@@ -90,6 +90,9 @@
     trendDown: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="23 18 13.5 8.5 8.5 13.5 1 6"/><polyline points="17 18 23 18 23 12"/></svg>',
     wallet: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M16 12h.01"/></svg>',
     clock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>',
+    waffle: '<svg viewBox="0 0 24 24" fill="currentColor"><rect x="3" y="3" width="4.5" height="4.5" rx="1"/><rect x="9.75" y="3" width="4.5" height="4.5" rx="1"/><rect x="16.5" y="3" width="4.5" height="4.5" rx="1"/><rect x="3" y="9.75" width="4.5" height="4.5" rx="1"/><rect x="9.75" y="9.75" width="4.5" height="4.5" rx="1"/><rect x="16.5" y="9.75" width="4.5" height="4.5" rx="1"/><rect x="3" y="16.5" width="4.5" height="4.5" rx="1"/><rect x="9.75" y="16.5" width="4.5" height="4.5" rx="1"/><rect x="16.5" y="16.5" width="4.5" height="4.5" rx="1"/></svg>',
+    apps: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M17.5 14v7M14 17.5h7"/></svg>',
+    search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>',
   };
 
   // --- Utilities ---
@@ -171,6 +174,7 @@
     if (res.status === 401 && !path.startsWith('/auth/')) {
       state.authenticated = false;
       state.user = null;
+      disconnectLiveEvents();
       render();
       throw new Error('Session expired. Please sign in again.');
     }
@@ -226,6 +230,90 @@
 
   function closeModal() {
     document.getElementById('modal-root').innerHTML = '';
+    if (pendingLiveRefresh && state.authenticated) {
+      pendingLiveRefresh = false;
+      refreshCurrentRoute({ silent: true });
+    }
+  }
+
+  // --- Real-Time Database Event Stream (SSE) ---
+
+  function isUserEditing() {
+    const modalRoot = document.getElementById('modal-root');
+    if (modalRoot && modalRoot.children.length > 0) return true;
+    const el = document.activeElement;
+    if (!el) return false;
+    const tag = el.tagName;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') {
+      // Allow live refreshes when user isn't typing in a non-empty form field
+      return true;
+    }
+    return false;
+  }
+
+  function updateLiveBadgesInPlace() {
+    document.querySelectorAll('[data-live-pill]').forEach((el) => {
+      el.classList.toggle('connected', state.liveConnected);
+      const lbl = el.querySelector('[data-live-label]');
+      if (lbl) lbl.textContent = state.liveConnected ? 'Live DB' : 'Connecting...';
+    });
+    const acc = state.dashboard?.money_accounts;
+    const swMoney = document.getElementById('sw-money-btn');
+    if (swMoney && acc) {
+      swMoney.innerHTML = `Total: <strong>${esc(formatMoney(acc.total_cents))}</strong> · Cash ${esc(formatMoney(acc.cash_cents, true))} · M-Pesa ${esc(formatMoney(acc.mpesa_cents, true))}`;
+    }
+  }
+
+  function connectLiveEvents() {
+    if (!state.authenticated || eventSource || typeof EventSource === 'undefined') return;
+    const es = new EventSource('/api/events');
+    eventSource = es;
+
+    es.addEventListener('connected', (e) => {
+      state.liveConnected = true;
+      try {
+        const d = JSON.parse(e.data);
+        state.lastSyncTs = d.ts || new Date().toISOString();
+      } catch (_) {}
+      updateLiveBadgesInPlace();
+    });
+
+    es.addEventListener('db_change', (e) => {
+      state.liveConnected = true;
+      try {
+        const d = JSON.parse(e.data);
+        state.lastSyncTs = d.ts || new Date().toISOString();
+      } catch (_) {}
+      clearTimeout(sseRefreshTimer);
+      sseRefreshTimer = setTimeout(async () => {
+        if (!state.authenticated) return;
+        if (isUserEditing()) {
+          pendingLiveRefresh = true;
+          try {
+            const dashQs = `period=${encodeURIComponent(state.period)}&module=${encodeURIComponent(state.moduleFilter)}`;
+            state.dashboard = await api(`/dashboard?${dashQs}`);
+            updateLiveBadgesInPlace();
+          } catch (_) {}
+          return;
+        }
+        await refreshCurrentRoute({ silent: true });
+      }, 180);
+    });
+
+    es.onerror = () => {
+      state.liveConnected = false;
+      updateLiveBadgesInPlace();
+    };
+  }
+
+  function disconnectLiveEvents() {
+    clearTimeout(sseRefreshTimer);
+    pendingLiveRefresh = false;
+    state.liveConnected = false;
+    if (eventSource) {
+      eventSource.close();
+      eventSource = null;
+    }
   }
 
   // --- Data Loaders ---
@@ -240,19 +328,45 @@
       if (status.settings) state.settings = status.settings;
 
       const hashRoute = window.location.hash.replace(/^#/, '');
-      if (['dashboard', 'reports', 'invoices', 'transactions', 'contacts', 'products', 'tasks', 'settings'].includes(hashRoute)) {
+      const validCore = ['apps', 'apps_store', 'dashboard', 'reports', 'invoices', 'transactions', 'contacts', 'products', 'tasks', 'settings'];
+      if (validCore.includes(hashRoute) || hashRoute.startsWith('mod_')) {
         state.route = hashRoute;
+      } else {
+        state.route = 'apps';
       }
 
       if (state.authenticated) {
+        connectLiveEvents();
         await refreshCurrentRoute();
       } else {
+        disconnectLiveEvents();
         render();
       }
     } catch (err) {
       toast(err.message, 'error');
       render();
     }
+  }
+
+  function moduleCtx() {
+    return {
+      state,
+      api,
+      esc,
+      toast,
+      openModal,
+      closeModal,
+      formatMoney,
+      centsToInput,
+      parseMoneyToCents,
+      todayIso,
+      addDaysIso,
+      refreshCurrentRoute,
+      navigate,
+      render,
+      openProductModal,
+      openContactModal,
+    };
   }
 
   async function navigate(route) {
@@ -262,13 +376,22 @@
     await refreshCurrentRoute();
   }
 
-  async function refreshCurrentRoute() {
+  async function refreshCurrentRoute(options = {}) {
+    if (!state.authenticated) {
+      render();
+      return;
+    }
     try {
+      const dashQs = `period=${encodeURIComponent(state.period)}&module=${encodeURIComponent(state.moduleFilter)}`;
+      const [freshSettings, freshDash] = await Promise.all([
+        api('/settings'),
+        api(`/dashboard?${dashQs}`),
+      ]);
+      state.settings = freshSettings;
+      state.dashboard = freshDash;
+      state.lastSyncTs = freshDash.generated_at || new Date().toISOString();
+
       switch (state.route) {
-        case 'dashboard':
-        case 'reports':
-          state.dashboard = await api(`/dashboard?period=${encodeURIComponent(state.period)}`);
-          break;
         case 'invoices': {
           const qs = new URLSearchParams();
           if (state.filters.invoiceStatus !== 'all') qs.set('status', state.filters.invoiceStatus);
@@ -286,13 +409,16 @@
         case 'transactions': {
           const qs = new URLSearchParams();
           if (state.filters.txKind !== 'all') qs.set('kind', state.filters.txKind);
+          if (state.filters.txAccount !== 'all') qs.set('account', state.filters.txAccount);
           if (state.filters.txQ.trim()) qs.set('q', state.filters.txQ.trim());
-          const [txs, contacts] = await Promise.all([
+          const [txs, contacts, cats] = await Promise.all([
             api(`/transactions?${qs.toString()}`),
             api('/contacts'),
+            api('/transactions/categories'),
           ]);
           state.transactions = txs;
           state.contacts = contacts;
+          state.categories = cats;
           break;
         }
         case 'contacts': {
@@ -322,21 +448,12 @@
           break;
         }
         case 'settings': {
-          const [settings, users] = await Promise.all([
-            api('/settings'),
-            api('/settings/users'),
-          ]);
-          state.settings = settings;
-          state.users = users;
+          state.users = await api('/settings/users');
           break;
         }
       }
-      // Keep sidebar badges fresh in background if dashboard wasn't just fetched
-      if (!state.dashboard && state.authenticated) {
-        state.dashboard = await api(`/dashboard?period=${encodeURIComponent(state.period)}`);
-      }
     } catch (err) {
-      toast(err.message, 'error');
+      if (!options.silent) toast(err.message, 'error');
     }
     render();
   }
@@ -346,97 +463,215 @@
   function renderAuthScreen() {
     const app = document.getElementById('app');
     if (state.needsSetup) {
+      const mods = window.BizzyModules?.CATALOG || [];
+      const w = state.setupWizard;
+
+      if (w.step === 1) {
+        app.innerHTML = `
+          <div class="auth-page">
+            <div class="auth-card" style="max-width:540px;">
+              <div class="auth-brand">
+                <img src="/assets/logo.png" alt="Bizzy logo" class="brand-logo" />
+                <div>
+                  <h1>Bizzy</h1>
+                  <p>Open-Source Business Management · Cash, M-Pesa &amp; Bank</p>
+                </div>
+              </div>
+              <div class="wizard-steps">
+                <div class="wizard-step active"><span class="wizard-step-num">1</span> Business &amp; Account</div>
+                <div class="wizard-divider"></div>
+                <div class="wizard-step"><span class="wizard-step-num">2</span> Choose Your Modules</div>
+              </div>
+              <h2 class="auth-title">Create your workspace</h2>
+              <p class="auth-subtitle">Start with your business details and administrator account. Next, you'll pick only the business modules you want installed.</p>
+              <form id="setup-step1-form" class="form-grid">
+                <div class="form-field full">
+                  <label>Company / Business Name</label>
+                  <input class="input" name="company_name" required value="${esc(w.company_name)}" placeholder="e.g. Savannah Ventures Ltd" />
+                </div>
+                <div class="form-field">
+                  <label>Currency</label>
+                  <select class="select" name="currency_preset">
+                    ${[
+                      ['KES|Ksh ', 'KES (Ksh) — Kenyan Shilling'],
+                      ['USD|$', 'USD ($) — US Dollar'],
+                      ['EUR|€', 'EUR (€) — Euro'],
+                      ['GBP|£', 'GBP (£) — British Pound'],
+                      ['CAD|CA$', 'CAD (CA$) — Canadian Dollar'],
+                      ['AUD|A$', 'AUD (A$) — Australian Dollar'],
+                      ['INR|₹', 'INR (₹) — Indian Rupee'],
+                    ].map(([val, lbl]) => `<option value="${esc(val)}" ${w.currency_preset === val ? 'selected' : ''}>${esc(lbl)}</option>`).join('')}
+                  </select>
+                </div>
+                <div class="form-field">
+                  <label>Default Tax Rate (%)</label>
+                  <input class="input" type="number" step="0.1" min="0" max="100" name="default_tax_rate" value="${esc(w.default_tax_rate)}" />
+                </div>
+                <div class="form-field">
+                  <label>Admin Full Name</label>
+                  <input class="input" name="full_name" required value="${esc(w.full_name)}" placeholder="Alex Morgan" />
+                </div>
+                <div class="form-field">
+                  <label>Admin Email</label>
+                  <input class="input" type="email" name="email" required value="${esc(w.email)}" placeholder="admin@company.com" />
+                </div>
+                <div class="form-field full">
+                  <label>Admin Password (min 8 chars)</label>
+                  <input class="input" type="password" name="password" required minlength="8" value="${esc(w.password)}" placeholder="••••••••" />
+                </div>
+                <div class="form-field full" style="margin-top: 6px;">
+                  <button type="submit" class="btn btn-primary" style="width: 100%; padding: 11px;">Continue: Choose Business Modules →</button>
+                </div>
+              </form>
+            </div>
+          </div>
+        `;
+
+        document.getElementById('setup-step1-form').onsubmit = (e) => {
+          e.preventDefault();
+          const fd = new FormData(e.target);
+          w.company_name = String(fd.get('company_name') || '').trim();
+          w.currency_preset = String(fd.get('currency_preset') || 'KES|Ksh ');
+          w.default_tax_rate = String(fd.get('default_tax_rate') || '0');
+          w.full_name = String(fd.get('full_name') || '').trim();
+          w.email = String(fd.get('email') || '').trim();
+          w.password = String(fd.get('password') || '');
+          w.step = 2;
+          renderAuthScreen();
+        };
+        return;
+      }
+
+      // Step 2: Explicit Business Module Picker (only selected modules will be installed!)
+      const selectedSet = new Set(w.selectedModules);
+      if (w.selectedModules.length > 0 && !selectedSet.has(w.primaryModule)) {
+        w.primaryModule = w.selectedModules[0];
+      }
+
       app.innerHTML = `
         <div class="auth-page">
-          <div class="auth-card">
+          <div class="auth-card" style="max-width:760px;">
             <div class="auth-brand">
-              <img src="/favicon.svg" alt="Bizzy logo" />
+              <img src="/assets/logo.png" alt="Bizzy logo" class="brand-logo" />
               <div>
-                <h1>Bizzy</h1>
-                <p>Open-Source Business Management</p>
+                <h1>${esc(w.company_name || 'Bizzy')}</h1>
+                <p>Choose only the business apps you need — you can install or remove apps anytime</p>
               </div>
             </div>
-            <h2 class="auth-title">Set up your workspace</h2>
-            <p class="auth-subtitle">Create your administrator account and configure your company defaults. Everything stays locally in your SQLite volume.</p>
-            <form id="setup-form" class="form-grid">
-              <div class="form-field full">
-                <label>Company / Business Name</label>
-                <input class="input" name="company_name" required placeholder="e.g. Northwind Studio LLC" />
+            <div class="wizard-steps">
+              <div class="wizard-step done"><span class="wizard-step-num">✓</span> Business &amp; Account</div>
+              <div class="wizard-divider"></div>
+              <div class="wizard-step active"><span class="wizard-step-num">2</span> Choose Your Modules</div>
+            </div>
+            <div style="display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap;margin-bottom:14px;">
+              <div>
+                <h2 class="auth-title" style="margin-bottom:4px;">Which business modules do you run?</h2>
+                <p class="auth-subtitle" style="margin-bottom:0;">Select one primary module and any extra modules you want to combine (e.g. Hotel + Restaurant).</p>
               </div>
-              <div class="form-field">
-                <label>Currency</label>
-                <select class="select" name="currency_preset">
-                  <option value="USD|$">USD ($) — US Dollar</option>
-                  <option value="EUR|€">EUR (€) — Euro</option>
-                  <option value="GBP|£">GBP (£) — British Pound</option>
-                  <option value="KES|KSh ">KES (KSh) — Kenyan Shilling</option>
-                  <option value="CAD|CA$">CAD (CA$) — Canadian Dollar</option>
-                  <option value="AUD|A$">AUD (A$) — Australian Dollar</option>
-                  <option value="JPY|¥">JPY (¥) — Japanese Yen</option>
-                  <option value="INR|₹">INR (₹) — Indian Rupee</option>
+              <span class="badge ${w.selectedModules.length > 0 ? 'badge-sky' : 'badge-amber'}">${w.selectedModules.length} selected</span>
+            </div>
+
+            <div class="setup-module-grid" style="margin-bottom:16px;">
+              ${mods.map((m) => {
+                const isSel = selectedSet.has(m.id);
+                const isPrim = isSel && w.primaryModule === m.id;
+                return `
+                  <button type="button" class="setup-app-card ${isSel ? 'selected' : ''}" data-pick-mod="${esc(m.id)}">
+                    <div class="setup-app-icon" style="background:${m.accent};">${m.icon}</div>
+                    <div style="min-width:0;flex:1;">
+                      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                        <strong style="font-size:13.5px;">${esc(m.name)}</strong>
+                        ${isPrim ? '<span class="badge badge-primary" style="font-size:10px;padding:1px 6px;">Primary</span>' : ''}
+                      </div>
+                      <div style="font-size:12px;color:var(--text-muted);line-height:1.35;margin-top:3px;">${esc(m.tagline)}</div>
+                    </div>
+                    <div class="setup-app-check">${isSel ? '✓' : ''}</div>
+                  </button>
+                `;
+              }).join('')}
+            </div>
+
+            ${w.selectedModules.length > 1 ? `
+              <div class="form-field" style="margin-bottom:14px;max-width:340px;">
+                <label>Primary Business Module</label>
+                <select class="select" id="step2-primary-sel">
+                  ${w.selectedModules.map((mid) => {
+                    const m = window.BizzyModules.getMeta(mid);
+                    return `<option value="${esc(mid)}" ${w.primaryModule === mid ? 'selected' : ''}>${esc(m.name)}</option>`;
+                  }).join('')}
                 </select>
               </div>
-              <div class="form-field">
-                <label>Default Tax Rate (%)</label>
-                <input class="input" type="number" step="0.1" min="0" max="100" name="default_tax_rate" value="0" />
-              </div>
-              <div class="form-field full">
-                <label>Admin Full Name</label>
-                <input class="input" name="full_name" required placeholder="Alex Morgan" />
-              </div>
-              <div class="form-field full">
-                <label>Admin Email</label>
-                <input class="input" type="email" name="email" required placeholder="admin@company.com" />
-              </div>
-              <div class="form-field full">
-                <label>Admin Password (min 8 chars)</label>
-                <input class="input" type="password" name="password" required minlength="8" placeholder="••••••••" />
-              </div>
-              <div class="form-field full">
-                <label class="checkbox-row">
-                  <input type="checkbox" name="load_demo_data" checked />
-                  <span>Load sample 6-month financials, invoices, inventory &amp; tasks to explore right away</span>
-                </label>
-              </div>
-              <div class="form-field full" style="margin-top: 4px;">
-                <button type="submit" class="btn btn-primary" style="width: 100%; padding: 11px;">Launch Bizzy Workspace</button>
-              </div>
-            </form>
+            ` : ''}
+
+            <div style="display:flex;justify-content:space-between;gap:10px;margin-top:6px;">
+              <button type="button" class="btn btn-secondary" id="step2-back">← Back</button>
+              <button type="button" class="btn btn-primary" id="step2-launch" ${w.selectedModules.length === 0 ? 'disabled' : ''} style="padding:10px 22px;">
+                ${w.selectedModules.length === 0
+                  ? 'Select at least 1 module to continue'
+                  : `Launch Workspace (${w.selectedModules.length} module${w.selectedModules.length === 1 ? '' : 's'}) →`}
+              </button>
+            </div>
           </div>
         </div>
       `;
 
-      document.getElementById('setup-form').onsubmit = async (e) => {
-        e.preventDefault();
-        const fd = new FormData(e.target);
-        const [currency_code, currency_symbol] = String(fd.get('currency_preset')).split('|');
-        const btn = e.target.querySelector('button[type="submit"]');
+      app.querySelectorAll('[data-pick-mod]').forEach((card) => {
+        card.onclick = () => {
+          const mid = card.dataset.pickMod;
+          if (selectedSet.has(mid)) {
+            w.selectedModules = w.selectedModules.filter((x) => x !== mid);
+            if (w.primaryModule === mid) w.primaryModule = w.selectedModules[0] || '';
+          } else {
+            w.selectedModules.push(mid);
+            if (!w.primaryModule) w.primaryModule = mid;
+          }
+          renderAuthScreen();
+        };
+      });
+
+      document.getElementById('step2-primary-sel')?.addEventListener('change', (e) => {
+        w.primaryModule = e.target.value;
+        renderAuthScreen();
+      });
+      document.getElementById('step2-back').onclick = () => {
+        w.step = 1;
+        renderAuthScreen();
+      };
+      document.getElementById('step2-launch').onclick = async (e) => {
+        if (w.selectedModules.length === 0) return;
+        const btn = e.currentTarget;
+        const [currency_code, currency_symbol] = w.currency_preset.split('|');
         btn.disabled = true;
-        btn.textContent = 'Setting up workspace...';
+        btn.textContent = 'Setting up your workspace...';
         try {
           const data = await api('/auth/setup', {
             method: 'POST',
             body: JSON.stringify({
-              company_name: fd.get('company_name'),
+              company_name: w.company_name,
               currency_code,
               currency_symbol,
-              default_tax_rate: parseFloat(fd.get('default_tax_rate') || '0') || 0,
-              full_name: fd.get('full_name'),
-              email: fd.get('email'),
-              password: fd.get('password'),
-              load_demo_data: fd.get('load_demo_data') === 'on',
+              default_tax_rate: parseFloat(w.default_tax_rate || '0') || 0,
+              primary_module: w.primaryModule || w.selectedModules[0],
+              enabled_modules: w.selectedModules,
+              full_name: w.full_name,
+              email: w.email,
+              password: w.password,
+              load_demo_data: false,
             }),
           });
           state.needsSetup = false;
           state.authenticated = true;
           state.user = data.user;
           state.settings = data.settings;
-          toast('Welcome to Bizzy! Your workspace is ready.', 'success');
+          state.route = 'apps';
+          window.location.hash = 'apps';
+          connectLiveEvents();
+          toast(`Workspace ready with ${data.settings.enabled_modules.length} module(s)!`, 'success');
           await refreshCurrentRoute();
         } catch (err) {
           toast(err.message, 'error');
           btn.disabled = false;
-          btn.textContent = 'Launch Bizzy Workspace';
+          btn.textContent = `Launch Workspace (${w.selectedModules.length} module${w.selectedModules.length === 1 ? '' : 's'}) →`;
         }
       };
       return;
@@ -446,7 +681,7 @@
       <div class="auth-page">
         <div class="auth-card">
           <div class="auth-brand">
-            <img src="/favicon.svg" alt="Bizzy logo" />
+            <img src="/assets/logo.png" alt="Bizzy logo" class="brand-logo" />
             <div>
               <h1>${esc(state.settings.company_name || 'Bizzy')}</h1>
               <p>Powered by Bizzy Open-Source BMS</p>
@@ -488,6 +723,7 @@
         state.authenticated = true;
         state.user = data.user;
         state.settings = data.settings;
+        connectLiveEvents();
         toast(`Signed in as ${data.user.full_name}`, 'success');
         await refreshCurrentRoute();
       } catch (err) {
@@ -498,16 +734,174 @@
     };
   }
 
-  // --- Shell & Navigation ---
+  // --- Odoo-Style Context Switcher Screen (#apps) ---
+
+  function renderAppSwitcherScreen() {
+    const app = document.getElementById('app');
+    const theme = document.documentElement.getAttribute('data-theme') || 'light';
+    const enabledMods = state.settings.enabled_modules || [];
+    const totalCatalogMods = window.BizzyModules?.CATALOG?.length || 0;
+    const isAdmin = state.user?.role === 'admin';
+    const acc = state.dashboard?.money_accounts;
+    const k = state.dashboard?.kpis;
+    const modStats = state.dashboard?.module_stats || {};
+    const overdueCount = k?.overdue_invoice_count || 0;
+    const lowStockCount = k?.low_stock_count || 0;
+    const openTasksCount = k?.open_tasks_count || 0;
+
+    const coreApps = [
+      { route: 'dashboard', label: 'Dashboard', icon: ICONS.dashboard, accent: 'linear-gradient(135deg, #1d4ed8 0%, #06b6d4 100%)', pill: '', sub: k ? `${formatMoney(k.net_profit_cents, true)} net` : '' },
+      { route: 'reports', label: 'P&L Reports', icon: ICONS.reports, accent: 'linear-gradient(135deg, #0369a1 0%, #0ea5e9 100%)', pill: '', sub: '' },
+      { route: 'invoices', label: 'Invoices', icon: ICONS.invoices, accent: 'linear-gradient(135deg, #1e40af 0%, #3b82f6 100%)', pill: overdueCount > 0 ? `${overdueCount} due` : '', sub: k && k.total_invoices_count > 0 ? `${k.total_invoices_count} total` : '' },
+      { route: 'transactions', label: 'Money & Ledger', icon: ICONS.transactions, accent: 'linear-gradient(135deg, #0f766e 0%, #06b6d4 100%)', pill: '', sub: k && k.total_transactions_count > 0 ? `${k.total_transactions_count} entries` : '' },
+      { route: 'contacts', label: 'Contacts (CRM)', icon: ICONS.contacts, accent: 'linear-gradient(135deg, #0284c7 0%, #22d3ee 100%)', pill: '', sub: k && k.total_contacts_count > 0 ? `${k.total_contacts_count} saved` : '' },
+      { route: 'products', label: 'Inventory', icon: ICONS.products, accent: 'linear-gradient(135deg, #1d4ed8 0%, #0284c7 100%)', pill: lowStockCount > 0 ? `${lowStockCount} low` : '', sub: k && k.total_products_count > 0 ? `${k.total_products_count} items` : '' },
+      { route: 'tasks', label: 'Tasks', icon: ICONS.tasks, accent: 'linear-gradient(135deg, #0e7490 0%, #22d3ee 100%)', pill: openTasksCount > 0 ? `${openTasksCount} open` : '', sub: '' },
+      { route: 'apps_store', label: 'Apps', icon: ICONS.apps, accent: 'linear-gradient(135deg, #2563eb 0%, #06b6d4 100%)', pill: `${enabledMods.length}/${totalCatalogMods}`, sub: '' },
+      { route: 'settings', label: 'Settings', icon: ICONS.settings, accent: 'linear-gradient(135deg, #334155 0%, #475569 100%)', pill: '', sub: '' },
+    ];
+
+    const q = (state.switcherQuery || '').trim().toLowerCase();
+    const myModTiles = enabledMods
+      .map((mid) => window.BizzyModules.getMeta(mid))
+      .filter((m) => !q || m.name.toLowerCase().includes(q) || m.shortName.toLowerCase().includes(q) || m.tagline.toLowerCase().includes(q));
+    const coreTiles = coreApps.filter((c) => !q || c.label.toLowerCase().includes(q));
+
+    app.innerHTML = `
+      <div class="switcher-page">
+        <header class="switcher-topbar">
+          <div class="switcher-brand">
+            <img src="/assets/logo.png" alt="Bizzy" class="brand-logo" />
+            <div>
+              <div style="font-weight:800;font-size:15.5px;letter-spacing:-0.01em;">${esc(state.settings.company_name || 'Bizzy')}</div>
+              <div style="font-size:12px;color:var(--text-muted);">App Switcher · ${enabledMods.length} business module${enabledMods.length === 1 ? '' : 's'} installed</div>
+            </div>
+          </div>
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+            <span class="live-pill ${state.liveConnected ? 'connected' : ''}" data-live-pill title="Real-time database sync">
+              <span class="live-dot"></span>
+              <span data-live-label>${state.liveConnected ? 'Live DB' : 'Connecting...'}</span>
+            </span>
+            ${acc ? `
+              <button class="btn btn-secondary btn-sm num" id="sw-money-btn" title="Move Money">
+                Total: <strong>${esc(formatMoney(acc.total_cents))}</strong> · Cash ${esc(formatMoney(acc.cash_cents, true))} · M-Pesa ${esc(formatMoney(acc.mpesa_cents, true))}
+              </button>
+            ` : ''}
+            <button class="btn btn-secondary btn-sm" id="sw-theme-btn">${theme === 'dark' ? ICONS.sun : ICONS.moon} ${theme === 'dark' ? 'Light' : 'Dark'}</button>
+            <div class="avatar" title="${esc(state.user?.full_name)}">${esc(initials(state.user?.full_name))}</div>
+            <button class="btn btn-ghost btn-sm" id="sw-logout-btn">${ICONS.logout} Exit</button>
+          </div>
+        </header>
+
+        <main class="switcher-main">
+          <div class="switcher-hero">
+            <h1>Switch Business Context</h1>
+            <p>Pick an app below to jump into its focused workspace, or press <kbd style="padding:2px 6px;border-radius:5px;border:1px solid var(--border-strong);background:var(--surface);font-size:12px;">Alt+A</kbd> anytime to return here.</p>
+            <div class="switcher-search">
+              <span class="switcher-search-icon">${ICONS.search}</span>
+              <input id="switcher-search-input" type="search" placeholder="Search your apps &amp; modules..." value="${esc(state.switcherQuery)}" autofocus />
+            </div>
+          </div>
+
+          <section>
+            <h2 class="switcher-section-title">
+              <span>Your Business Modules (${myModTiles.length})</span>
+              ${isAdmin ? '<button class="btn btn-ghost btn-sm" data-launch="apps_store">+ Manage / Install Apps →</button>' : ''}
+            </h2>
+            <div class="app-launcher-grid">
+              ${myModTiles.map((m) => {
+                const liveStat = modStats[m.id];
+                const pillText = liveStat?.badge || (state.settings.primary_module === m.id ? 'Primary' : '');
+                const subText = liveStat?.badge && state.settings.primary_module === m.id ? 'Primary' : '';
+                return `
+                  <button type="button" class="app-tile" data-launch="mod_${esc(m.id)}">
+                    ${pillText ? `<span class="app-tile-pill">${esc(pillText)}</span>` : ''}
+                    <div class="app-tile-icon" style="background:${m.accent};">${m.icon}</div>
+                    <span class="app-tile-label">${esc(m.shortName)}</span>
+                    ${subText ? `<span class="app-tile-sub">${esc(subText)}</span>` : ''}
+                  </button>
+                `;
+              }).join('')}
+              ${isAdmin && !q ? `
+                <button type="button" class="app-tile" data-launch="apps_store">
+                  <div class="app-tile-icon add-more">${ICONS.plus}</div>
+                  <span class="app-tile-label">Install Apps</span>
+                </button>
+              ` : ''}
+            </div>
+          </section>
+
+          <section>
+            <h2 class="switcher-section-title">
+              <span>Core Business Suite</span>
+            </h2>
+            <div class="app-launcher-grid">
+              ${coreTiles.map((c) => `
+                <button type="button" class="app-tile" data-launch="${esc(c.route)}">
+                  ${c.pill ? `<span class="app-tile-pill">${esc(c.pill)}</span>` : ''}
+                  <div class="app-tile-icon" style="background:${c.accent};">${c.icon}</div>
+                  <span class="app-tile-label">${esc(c.label)}</span>
+                  ${c.sub ? `<span class="app-tile-sub num">${esc(c.sub)}</span>` : ''}
+                </button>
+              `).join('')}
+            </div>
+          </section>
+        </main>
+      </div>
+    `;
+
+    app.querySelectorAll('[data-launch]').forEach((b) => {
+      b.onclick = () => {
+        state.switcherQuery = '';
+        navigate(b.dataset.launch);
+      };
+    });
+    document.getElementById('sw-money-btn')?.addEventListener('click', () => window.BizzyModules.openMoveMoneyModal(moduleCtx()));
+    document.getElementById('sw-theme-btn').onclick = toggleTheme;
+    document.getElementById('sw-logout-btn').onclick = async () => {
+      await api('/auth/logout', { method: 'POST' });
+      disconnectLiveEvents();
+      state.authenticated = false;
+      state.user = null;
+      state.dashboard = null;
+      toast('Signed out.');
+      render();
+    };
+    const searchInput = document.getElementById('switcher-search-input');
+    searchInput.oninput = (e) => {
+      state.switcherQuery = e.target.value;
+      renderAppSwitcherScreen();
+      const nextInput = document.getElementById('switcher-search-input');
+      if (nextInput) {
+        nextInput.focus();
+        nextInput.setSelectionRange(state.switcherQuery.length, state.switcherQuery.length);
+      }
+    };
+    searchInput.onkeydown = (e) => {
+      if (e.key === 'Enter') {
+        const firstTile = app.querySelector('[data-launch]');
+        if (firstTile) firstTile.click();
+      }
+    };
+  }
+
+  // --- Shell & Context-Aware Navigation ---
 
   function pageMeta(route) {
+    if (route === 'apps_store') {
+      return ['Bizzy Apps', 'Install or remove industry modules — only installed apps appear in your workspace'];
+    }
+    if (route.startsWith('mod_') && window.BizzyModules) {
+      const m = window.BizzyModules.getMeta(route.slice(4));
+      return [m.name, m.tagline];
+    }
     const map = {
-      dashboard: ['Dashboard & Financial Overview', 'Real-time KPIs, revenue vs. expenses, cash flow & operational alerts'],
+      dashboard: ['Dashboard & Financial Overview', 'Real-time KPIs, Cash/M-Pesa/Bank accounts, revenue vs. expenses & alerts'],
       reports: ['Financial Statements & P&L', 'Profit & Loss summary, tax breakdown, and monthly performance'],
       invoices: ['Invoices & Billing', 'Create, send, print, and collect customer invoices'],
-      transactions: ['Expenses & Cash Flow Ledger', 'Track every business inflow and outgoing expense'],
-      contacts: ['Contacts & CRM', 'Customers, suppliers, billing totals, and outstanding balances'],
-      products: ['Products & Inventory', 'Catalog pricing, profit margins, and stock levels'],
+      transactions: ['Expenses & Cash Flow Ledger', 'Track every Cash, M-Pesa & Bank inflow and outgoing expense'],
+      contacts: ['Contacts & CRM', 'Customers, suppliers, trade credit limits & outstanding balances'],
+      products: ['Products & Inventory', 'Catalog pricing, wholesale packs, variants & stock levels'],
       tasks: ['Tasks & Operations', 'Track follow-ups, reorders, and operational milestones'],
       settings: ['Workspace Settings', 'Company profile, billing defaults, team access & backups'],
     };
@@ -520,10 +914,105 @@
       return;
     }
 
+    if (state.route === 'apps') {
+      renderAppSwitcherScreen();
+      return;
+    }
+
     const theme = document.documentElement.getAttribute('data-theme') || 'light';
     const [title, subtitle] = pageMeta(state.route);
     const overdueCount = state.dashboard?.kpis?.overdue_invoice_count || 0;
     const lowStockCount = state.dashboard?.kpis?.low_stock_count || 0;
+    const enabledMods = state.settings.enabled_modules || [];
+    const isModContext = state.route.startsWith('mod_');
+    const activeModId = isModContext ? state.route.slice(4) : null;
+    const activeModMeta = activeModId ? window.BizzyModules.getMeta(activeModId) : null;
+    const activeModTab = activeModId ? window.BizzyModules.getActiveTab(activeModId) : '';
+    const otherMods = enabledMods.filter((mid) => mid !== activeModId);
+
+    const sidebarNavHtml = isModContext && activeModMeta
+      ? `
+        <div class="context-banner">
+          <div class="context-banner-icon" style="background:${activeModMeta.accent};">${activeModMeta.icon}</div>
+          <div style="min-width:0;flex:1;">
+            <div style="font-size:13px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(activeModMeta.shortName)}</div>
+            <div style="font-size:11px;color:var(--text-muted);">Active Context</div>
+          </div>
+          <button class="btn btn-ghost btn-sm" data-nav="apps" title="Switch App" style="padding:4px 7px;font-size:11px;">Switch</button>
+        </div>
+        <nav class="sidebar-nav">
+          <div>
+            <div class="nav-section-label">${esc(activeModMeta.shortName)} Views</div>
+            <div class="nav-list">
+              ${activeModMeta.subNav.map((sn) => `
+                <button class="nav-item ${activeModTab === sn.id ? 'active' : ''}" data-mod-subnav="${esc(sn.id)}">
+                  ${activeModMeta.icon}
+                  <span>${esc(sn.label)}</span>
+                </button>
+              `).join('')}
+            </div>
+          </div>
+          ${otherMods.length > 0 ? `
+            <div>
+              <div class="nav-section-label">Switch Module</div>
+              <div class="nav-list">
+                ${otherMods.map((mid) => {
+                  const meta = window.BizzyModules.getMeta(mid);
+                  return navBtn(`mod_${mid}`, meta.shortName, meta.icon);
+                }).join('')}
+              </div>
+            </div>
+          ` : ''}
+          <div>
+            <div class="nav-section-label">Shared Finance &amp; HQ</div>
+            <div class="nav-list">
+              ${navBtn('dashboard', 'Dashboard', ICONS.dashboard)}
+              ${navBtn('transactions', 'Money & Ledger', ICONS.transactions)}
+              ${navBtn('invoices', 'Invoices', ICONS.invoices, overdueCount > 0 ? `${overdueCount}` : '')}
+              ${navBtn('products', 'Inventory', ICONS.products, lowStockCount > 0 ? `${lowStockCount}` : '')}
+              ${navBtn('apps_store', 'Bizzy Apps', ICONS.apps)}
+            </div>
+          </div>
+        </nav>
+      `
+      : `
+        <nav class="sidebar-nav">
+          <div>
+            <div class="nav-section-label">Financials</div>
+            <div class="nav-list">
+              ${navBtn('dashboard', 'Dashboard', ICONS.dashboard)}
+              ${navBtn('reports', 'P&L & Reports', ICONS.reports)}
+            </div>
+          </div>
+          <div>
+            <div class="nav-section-label">Your Modules (${enabledMods.length})</div>
+            <div class="nav-list">
+              ${enabledMods.map((mid) => {
+                const meta = window.BizzyModules.getMeta(mid);
+                const isPrim = state.settings.primary_module === mid;
+                return navBtn(`mod_${mid}`, meta.shortName, meta.icon, isPrim ? 'Primary' : '', isPrim ? 'badge-sky' : '');
+              }).join('')}
+            </div>
+          </div>
+          <div>
+            <div class="nav-section-label">Core Operations</div>
+            <div class="nav-list">
+              ${navBtn('invoices', 'Invoices', ICONS.invoices, overdueCount > 0 ? `${overdueCount}` : '')}
+              ${navBtn('transactions', 'Money & Ledger', ICONS.transactions)}
+              ${navBtn('contacts', 'Contacts (CRM)', ICONS.contacts)}
+              ${navBtn('products', 'Inventory', ICONS.products, lowStockCount > 0 ? `${lowStockCount}` : '')}
+              ${navBtn('tasks', 'Tasks', ICONS.tasks)}
+            </div>
+          </div>
+          <div>
+            <div class="nav-section-label">Workspace</div>
+            <div class="nav-list">
+              ${navBtn('apps_store', 'Bizzy Apps', ICONS.apps)}
+              ${navBtn('settings', 'Settings', ICONS.settings)}
+            </div>
+          </div>
+        </nav>
+      `;
 
     const app = document.getElementById('app');
     app.innerHTML = `
@@ -531,37 +1020,16 @@
         <div class="sidebar-scrim ${state.sidebarOpen ? 'open' : ''}" id="sidebar-scrim"></div>
         <aside class="sidebar ${state.sidebarOpen ? 'open' : ''}">
           <div class="sidebar-header">
-            <img src="/favicon.svg" alt="Bizzy" />
+            <button class="waffle-btn" id="open-app-switcher-btn" title="App Switcher (Alt+A)" aria-label="App Switcher">
+              ${ICONS.waffle}
+            </button>
+            <img src="/assets/logo.png" alt="Bizzy" class="brand-logo" style="width:36px;height:36px;" />
             <div class="brand-meta">
               <div class="brand-name">${esc(state.settings.company_name || 'Bizzy')}</div>
-              <div class="brand-sub">Bizzy BMS · ${esc(state.settings.currency_code)}</div>
+              <div class="brand-sub">Bizzy · ${esc(state.settings.currency_code)}</div>
             </div>
           </div>
-          <nav class="sidebar-nav">
-            <div>
-              <div class="nav-section-label">Financials</div>
-              <div class="nav-list">
-                ${navBtn('dashboard', 'Dashboard', ICONS.dashboard)}
-                ${navBtn('reports', 'P&L & Reports', ICONS.reports)}
-              </div>
-            </div>
-            <div>
-              <div class="nav-section-label">Business Operations</div>
-              <div class="nav-list">
-                ${navBtn('invoices', 'Invoices', ICONS.invoices, overdueCount > 0 ? `${overdueCount}` : '')}
-                ${navBtn('transactions', 'Expenses & Ledger', ICONS.transactions)}
-                ${navBtn('contacts', 'Contacts (CRM)', ICONS.contacts)}
-                ${navBtn('products', 'Inventory', ICONS.products, lowStockCount > 0 ? `${lowStockCount}` : '')}
-                ${navBtn('tasks', 'Tasks', ICONS.tasks)}
-              </div>
-            </div>
-            <div>
-              <div class="nav-section-label">Workspace</div>
-              <div class="nav-list">
-                ${navBtn('settings', 'Settings & Backups', ICONS.settings)}
-              </div>
-            </div>
-          </nav>
+          ${sidebarNavHtml}
           <div class="sidebar-footer">
             <div class="user-pill">
               <div class="avatar">${esc(initials(state.user?.full_name))}</div>
@@ -585,12 +1053,26 @@
           <header class="topbar">
             <div class="topbar-left">
               <button class="menu-btn" id="mobile-menu-btn" aria-label="Menu">${ICONS.menu}</button>
+              <select class="context-select" id="topbar-context-switch" aria-label="Switch business context">
+                <option value="apps">⊞ All Apps (Home)</option>
+                <option value="dashboard" ${!isModContext && state.route !== 'apps_store' ? 'selected' : ''}>Finance &amp; Core HQ</option>
+                ${enabledMods.map((mid) => {
+                  const meta = window.BizzyModules.getMeta(mid);
+                  return `<option value="mod_${esc(mid)}" ${state.route === `mod_${mid}` ? 'selected' : ''}>${esc(meta.name)}</option>`;
+                }).join('')}
+                <option value="apps_store" ${state.route === 'apps_store' ? 'selected' : ''}>+ Bizzy Apps Store</option>
+              </select>
               <div class="page-heading">
                 <h1>${esc(title)}</h1>
                 <p>${esc(subtitle)}</p>
               </div>
             </div>
             <div class="topbar-actions">
+              <span class="live-pill ${state.liveConnected ? 'connected' : ''}" data-live-pill title="Real-time database sync">
+                <span class="live-dot"></span>
+                <span data-live-label>${state.liveConnected ? 'Live DB' : 'Connecting...'}</span>
+              </span>
+              <button class="btn btn-secondary btn-sm" id="quick-move-money-btn">⇄ Move Money</button>
               <button class="btn btn-secondary btn-sm" id="quick-expense-btn">${ICONS.plus} Expense</button>
               <button class="btn btn-primary btn-sm" id="quick-invoice-btn">${ICONS.plus} New Invoice</button>
             </div>
@@ -602,12 +1084,22 @@
     `;
 
     // Wire shell handlers
+    document.getElementById('open-app-switcher-btn').onclick = () => navigate('apps');
+    document.getElementById('topbar-context-switch').onchange = (e) => navigate(e.target.value);
     document.querySelectorAll('[data-nav]').forEach((btn) => {
       btn.onclick = () => navigate(btn.dataset.nav);
+    });
+    document.querySelectorAll('[data-mod-subnav]').forEach((btn) => {
+      btn.onclick = () => {
+        if (!activeModId) return;
+        window.BizzyModules.setActiveTab(activeModId, btn.dataset.modSubnav);
+        render();
+      };
     });
     document.getElementById('theme-toggle-btn').onclick = toggleTheme;
     document.getElementById('logout-btn').onclick = async () => {
       await api('/auth/logout', { method: 'POST' });
+      disconnectLiveEvents();
       state.authenticated = false;
       state.user = null;
       state.dashboard = null;
@@ -622,10 +1114,19 @@
       state.sidebarOpen = false;
       render();
     };
+    document.getElementById('quick-move-money-btn').onclick = () => window.BizzyModules.openMoveMoneyModal(moduleCtx());
     document.getElementById('quick-expense-btn').onclick = () => openTransactionModal(null, 'expense');
     document.getElementById('quick-invoice-btn').onclick = () => openInvoiceModal(null);
 
     const viewRoot = document.getElementById('view-root');
+    if (state.route === 'apps_store' && window.BizzyModules) {
+      window.BizzyModules.renderAppsStore(viewRoot, moduleCtx());
+      return;
+    }
+    if (state.route.startsWith('mod_') && window.BizzyModules) {
+      window.BizzyModules.renderModuleRoute(state.route.slice(4), viewRoot, moduleCtx());
+      return;
+    }
     switch (state.route) {
       case 'dashboard': renderDashboardView(viewRoot); break;
       case 'reports': renderReportsView(viewRoot); break;
@@ -638,12 +1139,12 @@
     }
   }
 
-  function navBtn(route, label, icon, badge = '') {
+  function navBtn(route, label, icon, badge = '', badgeStyle = '') {
     return `
       <button class="nav-item ${state.route === route ? 'active' : ''}" data-nav="${route}">
         ${icon}
         <span>${esc(label)}</span>
-        ${badge ? `<span class="nav-badge">${esc(badge)}</span>` : ''}
+        ${badge ? `<span class="${badgeStyle ? `badge ${badgeStyle}` : 'nav-badge'}" style="${badgeStyle ? 'margin-left:auto;font-size:10px;padding:1px 6px;' : ''}">${esc(badge)}</span>` : ''}
       </button>
     `;
   }
@@ -657,10 +1158,43 @@
       return;
     }
     const k = d.kpis;
+    const acc = d.money_accounts || { cash_cents: 0, mpesa_cents: 0, bank_cents: 0, total_cents: k.total_cash_balance_cents };
+    const enabledMods = state.settings.enabled_modules || [];
     const revDelta = formatDelta(k.revenue_change_pct, false);
     const expDelta = formatDelta(k.expenses_change_pct, true);
 
     root.innerHTML = `
+      <section class="money-strip">
+        <div class="money-pill total">
+          <div>
+            <div class="money-pill-label">Total Business Money</div>
+            <div class="money-pill-val num">${esc(formatMoney(acc.total_cents))}</div>
+          </div>
+          <button class="btn btn-sm" style="background:rgba(255,255,255,0.18);color:#fff;border:1px solid rgba(255,255,255,0.28);" id="dash-move-money">⇄ Move</button>
+        </div>
+        <div class="money-pill">
+          <div>
+            <div class="money-pill-label">Cash Drawer</div>
+            <div class="money-pill-val num">${esc(formatMoney(acc.cash_cents))}</div>
+          </div>
+          <span class="badge badge-emerald">Cash</span>
+        </div>
+        <div class="money-pill">
+          <div>
+            <div class="money-pill-label">M-Pesa Till</div>
+            <div class="money-pill-val num">${esc(formatMoney(acc.mpesa_cents))}</div>
+          </div>
+          <span class="badge badge-sky">M-Pesa</span>
+        </div>
+        <div class="money-pill">
+          <div>
+            <div class="money-pill-label">Bank Account</div>
+            <div class="money-pill-val num">${esc(formatMoney(acc.bank_cents))}</div>
+          </div>
+          <span class="badge badge-primary">Bank</span>
+        </div>
+      </section>
+
       <div class="toolbar">
         <div class="segmented" role="tablist" aria-label="Reporting period">
           ${periodBtn('this_month', 'This Month')}
@@ -669,8 +1203,18 @@
           ${periodBtn('ytd', 'Year to Date')}
           ${periodBtn('all_time', 'All Time')}
         </div>
-        <div style="font-size: 12.5px; color: var(--text-muted);" class="num">
-          Period: <strong>${esc(d.start_date)}</strong> to <strong>${esc(d.end_date)}</strong>
+        <div class="filter-group">
+          <select class="select" id="dash-module-filter" style="width:auto;">
+            <option value="all" ${state.moduleFilter === 'all' ? 'selected' : ''}>All Industry Modules</option>
+            ${enabledMods.map((mid) => {
+              const meta = window.BizzyModules.getMeta(mid);
+              return `<option value="${esc(mid)}" ${state.moduleFilter === mid ? 'selected' : ''}>${esc(meta.shortName)}</option>`;
+            }).join('')}
+            <option value="general" ${state.moduleFilter === 'general' ? 'selected' : ''}>General / Shared</option>
+          </select>
+          <span style="font-size: 12.5px; color: var(--text-muted);" class="num">
+            <strong>${esc(d.start_date)}</strong> to <strong>${esc(d.end_date)}</strong>
+          </span>
         </div>
       </div>
 
@@ -733,7 +1277,7 @@
             <div class="chart-legend">
               <span><i class="legend-dot" style="background:#10b981;"></i>Revenue</span>
               <span><i class="legend-dot" style="background:#f43f5e;"></i>Expenses</span>
-              <span><i class="legend-dot" style="background:#4f46e5;"></i>Net Cash Flow</span>
+              <span><i class="legend-dot" style="background:#06b6d4;"></i>Net Cash Flow</span>
             </div>
           </div>
           <div class="card-body">
@@ -878,6 +1422,11 @@
     `;
 
     // Wire Dashboard interactions
+    document.getElementById('dash-move-money').onclick = () => window.BizzyModules.openMoveMoneyModal(moduleCtx());
+    document.getElementById('dash-module-filter').onchange = async (e) => {
+      state.moduleFilter = e.target.value;
+      await refreshCurrentRoute();
+    };
     root.querySelectorAll('[data-period]').forEach((btn) => {
       btn.onclick = async () => {
         state.period = btn.dataset.period;
@@ -932,8 +1481,9 @@
   }
 
   function buildCashFlowChartSvg(points) {
-    if (!points || points.length === 0) {
-      return '<div class="empty-state"><p>No cash flow data for this period.</p></div>';
+    const hasActivity = points && points.some((p) => p.revenue_cents > 0 || p.expenses_cents > 0);
+    if (!hasActivity) {
+      return '<div class="empty-state"><p>No financial transactions recorded in this period yet. Record a sale, invoice payment, or expense to populate live cash flow.</p></div>';
     }
     const W = 700;
     const H = 270;
@@ -945,7 +1495,7 @@
     const plotH = H - padT - padB;
 
     const maxVal = Math.max(
-      10000,
+      100,
       ...points.map((p) => Math.max(p.revenue_cents, p.expenses_cents, Math.abs(p.net_cents)))
     );
     const minVal = Math.min(0, ...points.map((p) => p.net_cents));
@@ -991,14 +1541,14 @@
 
     const polyPoints = lineCoords.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(' ');
     const dotsSvg = lineCoords
-      .map(([x, y], idx) => `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="4.2" fill="#4f46e5" stroke="var(--surface)" stroke-width="2" pointer-events="none" data-dot="${idx}"/>`)
+      .map(([x, y], idx) => `<circle cx="${x.toFixed(1)}" cy="${y.toFixed(1)}" r="4.2" fill="#06b6d4" stroke="var(--surface)" stroke-width="2" pointer-events="none" data-dot="${idx}"/>`)
       .join('');
 
     return `
       <svg viewBox="0 0 ${W} ${H}" style="width:100%;height:auto;display:block;overflow:visible;">
         ${gridSvg}
         ${barsSvg}
-        <polyline fill="none" stroke="#4f46e5" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" points="${polyPoints}" pointer-events="none" />
+        <polyline fill="none" stroke="#06b6d4" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" points="${polyPoints}" pointer-events="none" />
         ${dotsSvg}
       </svg>
     `;
@@ -1397,14 +1947,17 @@
       bodyHtml: `
         <div class="invoice-sheet">
           <div class="invoice-sheet-header">
-            <div>
-              <h2 style="margin:0;font-size:22px;">${esc(s.company_name)}</h2>
-              ${s.tagline ? `<div style="color:#64748b;font-size:13px;">${esc(s.tagline)}</div>` : ''}
-              ${s.address ? `<div style="font-size:12.5px;margin-top:6px;color:#475569;">${esc(s.address)}</div>` : ''}
-              <div style="font-size:12.5px;color:#475569;">${[s.email, s.phone, s.tax_id ? `Tax ID: ${s.tax_id}` : ''].filter(Boolean).map(esc).join(' · ')}</div>
+            <div class="invoice-brand-row">
+              <img src="/assets/logo.png" alt="Bizzy" class="brand-logo" />
+              <div>
+                <h2 style="margin:0;font-size:22px;">${esc(s.company_name)}</h2>
+                ${s.tagline ? `<div style="color:#64748b;font-size:13px;">${esc(s.tagline)}</div>` : ''}
+                ${s.address ? `<div style="font-size:12.5px;margin-top:6px;color:#475569;">${esc(s.address)}</div>` : ''}
+                <div style="font-size:12.5px;color:#475569;">${[s.email, s.phone, s.tax_id ? `Tax ID: ${s.tax_id}` : ''].filter(Boolean).map(esc).join(' · ')}</div>
+              </div>
             </div>
             <div style="text-align:right;">
-              <div style="font-size:24px;font-weight:800;letter-spacing:0.04em;color:#4f46e5;">INVOICE</div>
+              <div style="font-size:24px;font-weight:800;letter-spacing:0.04em;color:#0284c7;">INVOICE</div>
               <div class="num" style="font-weight:700;margin-top:4px;">${esc(inv.invoice_number)}</div>
               <div style="margin-top:6px;">${statusBadge(inv.status)}</div>
             </div>
@@ -1465,11 +2018,9 @@
   }
 
   async function openInvoiceModal(inv) {
-    if (state.contacts.length === 0 || state.products.length === 0) {
-      const [contacts, products] = await Promise.all([api('/contacts'), api('/products')]);
-      state.contacts = contacts;
-      state.products = products;
-    }
+    const [contacts, products] = await Promise.all([api('/contacts'), api('/products')]);
+    state.contacts = contacts;
+    state.products = products;
 
     const customers = state.contacts.filter((c) => c.kind === 'customer' || c.kind === 'both');
     const items = inv?.items?.length
@@ -1681,9 +2232,16 @@
             <option value="expense" ${state.filters.txKind === 'expense' ? 'selected' : ''}>Expenses Only</option>
             <option value="income" ${state.filters.txKind === 'income' ? 'selected' : ''}>Income Only</option>
           </select>
-          <input class="input" id="tx-search" style="width:240px;" placeholder="Search description, category, ref..." value="${esc(state.filters.txQ)}" />
+          <select class="select" id="tx-account-filter" style="width:auto;">
+            <option value="all" ${state.filters.txAccount === 'all' ? 'selected' : ''}>All Accounts</option>
+            <option value="Cash" ${state.filters.txAccount === 'Cash' ? 'selected' : ''}>Cash</option>
+            <option value="Mpesa" ${state.filters.txAccount === 'Mpesa' ? 'selected' : ''}>M-Pesa</option>
+            <option value="Bank" ${state.filters.txAccount === 'Bank' ? 'selected' : ''}>Bank</option>
+          </select>
+          <input class="input" id="tx-search" style="width:220px;" placeholder="Search desc, M-Pesa code, ref..." value="${esc(state.filters.txQ)}" />
         </div>
         <div class="filter-group">
+          <button class="btn btn-secondary btn-sm" id="ledger-move-money">⇄ Move Money</button>
           <a class="btn btn-secondary btn-sm" href="/api/transactions/export.csv?${exportQs.toString()}">${ICONS.download} Export CSV</a>
           <button class="btn btn-secondary btn-sm" id="add-income-btn">${ICONS.plus} Record Income</button>
           <button class="btn btn-primary btn-sm" id="add-expense-btn">${ICONS.plus} Record Expense</button>
@@ -1697,8 +2255,8 @@
               <tr>
                 <th>Date</th>
                 <th>Description</th>
-                <th>Category</th>
-                <th>Method / Ref</th>
+                <th>Category &amp; Module</th>
+                <th>Account / Ref</th>
                 <th class="text-right">Amount</th>
                 <th class="text-right">Actions</th>
               </tr>
@@ -1717,9 +2275,12 @@
                         ${tx.invoice_id ? '<span class="badge badge-primary" style="margin-left:4px;">Invoice Linked</span>' : ''}
                       </div>
                     </td>
-                    <td><span class="badge badge-muted">${esc(tx.category)}</span></td>
+                    <td>
+                      <span class="badge badge-muted">${esc(tx.category)}</span>
+                      ${tx.module && tx.module !== 'general' ? `<span class="badge badge-primary" style="margin-left:4px;">${esc(tx.module.replace('_', ' '))}</span>` : ''}
+                    </td>
                     <td style="font-size:12.5px;color:var(--text-muted);">
-                      <div style="text-transform:capitalize;">${esc(tx.payment_method.replace(/_/g, ' '))}</div>
+                      <div><strong>${tx.account === 'Mpesa' ? 'M-Pesa' : esc(tx.account || 'Cash')}</strong>${tx.mpesa_code ? ` · <span class="num">${esc(tx.mpesa_code)}</span>` : ''}</div>
                       ${tx.reference ? `<div class="num">${esc(tx.reference)}</div>` : ''}
                     </td>
                     <td class="text-right num" style="font-weight:700;color:${tx.kind === 'income' ? 'var(--emerald)' : 'var(--rose)'};">
@@ -1741,10 +2302,15 @@
       </div>
     `;
 
+    document.getElementById('ledger-move-money').onclick = () => window.BizzyModules.openMoveMoneyModal(moduleCtx());
     document.getElementById('add-expense-btn').onclick = () => openTransactionModal(null, 'expense');
     document.getElementById('add-income-btn').onclick = () => openTransactionModal(null, 'income');
     document.getElementById('tx-kind-filter').onchange = async (e) => {
       state.filters.txKind = e.target.value;
+      await refreshCurrentRoute();
+    };
+    document.getElementById('tx-account-filter').onchange = async (e) => {
+      state.filters.txAccount = e.target.value;
       await refreshCurrentRoute();
     };
     const searchEl = document.getElementById('tx-search');
@@ -1783,11 +2349,14 @@
   }
 
   async function openTransactionModal(tx, defaultKind = 'expense') {
-    if (state.contacts.length === 0) {
-      state.contacts = await api('/contacts');
-    }
+    const [contacts, cats] = await Promise.all([
+      api('/contacts'),
+      api('/transactions/categories'),
+    ]);
+    state.contacts = contacts;
+    state.categories = cats;
     const kind = tx?.kind || defaultKind;
-    const catList = kind === 'income' ? INCOME_CATEGORIES : EXPENSE_CATEGORIES;
+    const activeCats = kind === 'income' ? (cats.income || []) : (cats.expense || []);
 
     openModal({
       title: tx ? 'Edit Transaction' : kind === 'income' ? 'Record Income' : 'Record Expense',
@@ -1806,9 +2375,9 @@
           </div>
           <div class="form-field">
             <label>Category</label>
-            <input class="input" list="tx-cat-datalist" name="category" required value="${esc(tx?.category || catList[0])}" />
+            <input class="input" list="tx-cat-datalist" name="category" required value="${esc(tx?.category || '')}" placeholder="Type or pick a category..." />
             <datalist id="tx-cat-datalist">
-              ${[...EXPENSE_CATEGORIES, ...INCOME_CATEGORIES].map((c) => `<option value="${esc(c)}"></option>`).join('')}
+              ${activeCats.map((c) => `<option value="${esc(c)}"></option>`).join('')}
             </datalist>
           </div>
           <div class="form-field">
@@ -1817,12 +2386,25 @@
           </div>
           <div class="form-field full">
             <label>Description</label>
-            <input class="input" name="description" required value="${esc(tx?.description || '')}" placeholder="e.g. Monthly cloud server bill" />
+            <input class="input" name="description" required value="${esc(tx?.description || '')}" placeholder="Describe this transaction" />
           </div>
           <div class="form-field">
-            <label>Payment Method</label>
-            <select class="select" name="payment_method">
-              ${['bank_transfer', 'card', 'cash', 'check', 'mobile_money', 'other'].map((m) => `<option value="${m}" ${(tx?.payment_method || 'bank_transfer') === m ? 'selected' : ''}>${m.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())}</option>`).join('')}
+            <label>Money Account</label>
+            <select class="select" name="account">
+              <option value="Cash" ${(tx?.account || 'Cash') === 'Cash' ? 'selected' : ''}>Cash</option>
+              <option value="Mpesa" ${tx?.account === 'Mpesa' ? 'selected' : ''}>M-Pesa</option>
+              <option value="Bank" ${tx?.account === 'Bank' ? 'selected' : ''}>Bank</option>
+            </select>
+          </div>
+          <div class="form-field">
+            <label>M-Pesa Confirmation Code (optional)</label>
+            <input class="input" name="mpesa_code" value="${esc(tx?.mpesa_code || '')}" placeholder="Optional M-Pesa ref" />
+          </div>
+          <div class="form-field">
+            <label>Industry Module</label>
+            <select class="select" name="module">
+              <option value="general" ${(tx?.module || 'general') === 'general' ? 'selected' : ''}>General / Shared</option>
+              ${(state.settings.enabled_modules || []).map((m) => `<option value="${esc(m)}" ${tx?.module === m ? 'selected' : ''}>${esc(window.BizzyModules.getMeta(m).shortName)}</option>`).join('')}
             </select>
           </div>
           <div class="form-field">
@@ -1834,7 +2416,7 @@
           </div>
           <div class="form-field">
             <label>Reference / Receipt #</label>
-            <input class="input" name="reference" value="${esc(tx?.reference || '')}" placeholder="REC-1042" />
+            <input class="input" name="reference" value="${esc(tx?.reference || '')}" placeholder="Optional reference" />
           </div>
           <div class="form-field" style="justify-content:end;">
             <label class="checkbox-row">
@@ -1854,6 +2436,12 @@
       `,
       onMount: () => {
         document.getElementById('tx-cancel-btn').onclick = closeModal;
+        const kindSel = document.getElementById('tx-kind-select');
+        const dl = document.getElementById('tx-cat-datalist');
+        kindSel.onchange = () => {
+          const list = kindSel.value === 'income' ? (cats.income || []) : (cats.expense || []);
+          dl.innerHTML = list.map((c) => `<option value="${esc(c)}"></option>`).join('');
+        };
         document.getElementById('tx-form').onsubmit = async (e) => {
           e.preventDefault();
           const fd = new FormData(e.target);
@@ -1863,7 +2451,9 @@
             category: fd.get('category'),
             amount_cents: parseMoneyToCents(fd.get('amount')),
             description: fd.get('description'),
-            payment_method: fd.get('payment_method'),
+            account: fd.get('account'),
+            module: fd.get('module'),
+            mpesa_code: fd.get('mpesa_code'),
             contact_id: fd.get('contact_id') || null,
             reference: fd.get('reference'),
             tax_deductible: fd.get('tax_deductible') === 'on',
@@ -2199,20 +2789,21 @@
     });
   }
 
-  function openProductModal(p) {
+  function openProductModal(p, defaultKind = 'product') {
+    const kind = p?.kind || defaultKind;
     openModal({
-      title: p ? `Edit ${p.name}` : 'Add Product or Service',
+      title: p ? `Edit ${p.name}` : kind === 'service' ? 'Add Service' : 'Add Product or Service',
       bodyHtml: `
         <form id="prod-form" class="form-grid">
           <div class="form-field">
             <label>SKU / Code</label>
-            <input class="input" name="sku" required value="${esc(p?.sku || '')}" placeholder="HW-001" />
+            <input class="input" name="sku" required value="${esc(p?.sku || '')}" placeholder="Unique code" />
           </div>
           <div class="form-field">
             <label>Type</label>
             <select class="select" name="kind">
-              <option value="product" ${(p?.kind || 'product') === 'product' ? 'selected' : ''}>Physical Product (Tracks Stock)</option>
-              <option value="service" ${p?.kind === 'service' ? 'selected' : ''}>Service</option>
+              <option value="product" ${kind === 'product' ? 'selected' : ''}>Physical Product (Tracks Stock)</option>
+              <option value="service" ${kind === 'service' ? 'selected' : ''}>Service</option>
             </select>
           </div>
           <div class="form-field full">
@@ -2384,7 +2975,8 @@
     });
   }
 
-  function openTaskModal(t) {
+  async function openTaskModal(t) {
+    state.contacts = await api('/contacts');
     openModal({
       title: t ? 'Edit Task' : 'New Task',
       bodyHtml: `
@@ -2467,8 +3059,46 @@
   function renderSettingsView(root) {
     const s = state.settings;
     const isAdmin = state.user?.role === 'admin';
+    const allMods = window.BizzyModules?.CATALOG || [];
+    const enabledSet = new Set(s.enabled_modules || []);
 
     root.innerHTML = `
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2 class="card-title">Industry Modules</h2>
+            <p class="card-subtitle">Choose your primary industry and combine extra modules under one Bizzy workspace (e.g. Hotel + Restaurant, Retail + Wholesale + Courier)</p>
+          </div>
+          <span class="badge badge-sky">${enabledSet.size} of ${allMods.length} active</span>
+        </div>
+        <div class="card-body">
+          <form id="modules-settings-form" style="display:flex;flex-direction:column;gap:14px;">
+            <div class="form-field" style="max-width:380px;">
+              <label>Primary Industry Module</label>
+              <select class="select" name="primary_module" id="set-primary-mod" ${isAdmin ? '' : 'disabled'}>
+                ${allMods.map((m) => `<option value="${esc(m.id)}" ${s.primary_module === m.id ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}
+              </select>
+            </div>
+            <div class="module-grid">
+              ${allMods.map((m) => `
+                <label class="module-option ${enabledSet.has(m.id) ? 'selected' : ''}">
+                  <input type="checkbox" name="enabled_mod" value="${esc(m.id)}" ${enabledSet.has(m.id) ? 'checked' : ''} ${isAdmin ? '' : 'disabled'} />
+                  <div>
+                    <div style="font-weight:700;font-size:13px;">${esc(m.name)} ${s.primary_module === m.id ? '<span class="badge badge-primary" style="margin-left:4px;">Primary</span>' : ''}</div>
+                    <div style="font-size:12px;color:var(--text-muted);">${esc(m.tagline)}</div>
+                  </div>
+                </label>
+              `).join('')}
+            </div>
+            ${isAdmin ? `
+              <div style="display:flex;align-items:center;justify-content:flex-end;gap:12px;flex-wrap:wrap;">
+                <button class="btn btn-primary" type="submit">Save Industry Modules</button>
+              </div>
+            ` : ''}
+          </form>
+        </div>
+      </div>
+
       <div class="grid-2">
         <div class="card">
           <div class="card-header">
@@ -2589,7 +3219,6 @@
               <div class="card-body" style="display:flex;gap:10px;flex-wrap:wrap;">
                 <a class="btn btn-secondary" href="/api/settings/export.json">${ICONS.download} Export Full JSON Backup</a>
                 <a class="btn btn-secondary" href="/api/transactions/export.csv">${ICONS.download} Export Ledger CSV</a>
-                <button class="btn btn-ghost" id="seed-demo-btn">Load Sample Demo Data</button>
               </div>
             </div>
           ` : ''}
@@ -2598,6 +3227,33 @@
     `;
 
     if (isAdmin) {
+      const primSel = document.getElementById('set-primary-mod');
+      primSel.onchange = () => {
+        const cb = document.querySelector(`#modules-settings-form input[name="enabled_mod"][value="${primSel.value}"]`);
+        if (cb) cb.checked = true;
+      };
+      document.getElementById('modules-settings-form').onsubmit = async (e) => {
+        e.preventDefault();
+        const fd = new FormData(e.target);
+        const primary_module = String(fd.get('primary_module') || 'retail');
+        const enabled_modules = Array.from(new Set([primary_module, ...fd.getAll('enabled_mod').map(String)]));
+        try {
+          state.settings = await api('/settings/modules', {
+            method: 'PUT',
+            body: JSON.stringify({
+              primary_module,
+              enabled_modules,
+              seed_missing_demo: false,
+            }),
+          });
+          state.dashboard = null;
+          toast(`Industry modules updated (${state.settings.enabled_modules.length} active)!`, 'success');
+          render();
+        } catch (err) {
+          toast(err.message, 'error');
+        }
+      };
+
       document.getElementById('settings-form').onsubmit = async (e) => {
         e.preventDefault();
         const fd = new FormData(e.target);
@@ -2687,17 +3343,6 @@
           }
         };
       });
-
-      document.getElementById('seed-demo-btn').onclick = async () => {
-        try {
-          await api('/settings/seed-demo', { method: 'POST' });
-          toast('Sample demo dataset loaded!', 'success');
-          state.dashboard = null;
-          navigate('dashboard');
-        } catch (err) {
-          toast(err.message, 'error');
-        }
-      };
     }
 
     document.getElementById('pw-form').onsubmit = async (e) => {
@@ -2734,12 +3379,26 @@
     return `<span class="badge ${map[priority] || 'badge-muted'}">${esc(priority)}</span>`;
   }
 
+  window.addEventListener('keydown', (e) => {
+    if (!state.authenticated) return;
+    if (e.altKey && (e.key === 'a' || e.key === 'A')) {
+      e.preventDefault();
+      navigate(state.route === 'apps' ? 'dashboard' : 'apps');
+    }
+  });
+
   window.addEventListener('hashchange', () => {
     if (!state.authenticated) return;
     const h = window.location.hash.replace(/^#/, '');
     if (h && h !== state.route) {
       state.route = h;
       refreshCurrentRoute();
+    }
+  });
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && state.authenticated && !isUserEditing()) {
+      refreshCurrentRoute({ silent: true });
     }
   });
 

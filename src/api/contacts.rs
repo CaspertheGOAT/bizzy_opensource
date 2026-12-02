@@ -57,9 +57,11 @@ async fn list_contacts(
             let mut stmt = conn.prepare(
                 "SELECT
                     c.id, c.kind, c.name, c.contact_person, c.email, c.phone, c.address, c.tax_id,
-                    c.status, c.notes, c.created_at, c.updated_at,
-                    COALESCE((SELECT SUM(total_cents) FROM invoices WHERE contact_id = c.id AND status != 'cancelled'), 0) AS total_invoiced,
-                    COALESCE((SELECT SUM(total_cents) FROM invoices WHERE contact_id = c.id AND status IN ('sent', 'overdue')), 0) AS outstanding
+                    c.status, c.notes, c.credit_limit_cents, c.created_at, c.updated_at,
+                    COALESCE((SELECT SUM(total_cents) FROM invoices WHERE contact_id = c.id AND status != 'cancelled'), 0)
+                      + COALESCE((SELECT SUM(total_cents) FROM pos_sales WHERE contact_id = c.id AND returned = 0), 0) AS total_invoiced,
+                    COALESCE((SELECT SUM(total_cents) FROM invoices WHERE contact_id = c.id AND status IN ('sent', 'overdue')), 0)
+                      + COALESCE((SELECT SUM(total_cents - amount_paid_cents) FROM pos_sales WHERE contact_id = c.id AND returned = 0 AND payment_status != 'paid'), 0) AS outstanding
                  FROM contacts c
                  WHERE (?1 IS NULL OR c.kind = ?1 OR (c.kind = 'both' AND ?1 IN ('customer', 'supplier')))
                    AND (?2 IS NULL OR c.status = ?2)
@@ -103,6 +105,7 @@ struct UpsertContactRequest {
     tax_id: Option<String>,
     status: Option<String>,
     notes: Option<String>,
+    credit_limit_cents: Option<i64>,
 }
 
 async fn create_contact(
@@ -116,6 +119,7 @@ async fn create_contact(
     }
     let kind = validate_kind(payload.kind.as_deref().unwrap_or("customer"))?;
     let status = validate_status(payload.status.as_deref().unwrap_or("active"))?;
+    let credit_limit_cents = payload.credit_limit_cents.unwrap_or(0).max(0);
 
     let contact = state
         .db
@@ -123,8 +127,8 @@ async fn create_contact(
             let id = Uuid::new_v4().to_string();
             let now = Utc::now().to_rfc3339();
             conn.execute(
-                "INSERT INTO contacts (id, kind, name, contact_person, email, phone, address, tax_id, status, notes, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11)",
+                "INSERT INTO contacts (id, kind, name, contact_person, email, phone, address, tax_id, status, notes, credit_limit_cents, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12)",
                 params![
                     id,
                     kind,
@@ -136,6 +140,7 @@ async fn create_contact(
                     payload.tax_id.unwrap_or_default().trim(),
                     status,
                     payload.notes.unwrap_or_default().trim(),
+                    credit_limit_cents,
                     now
                 ],
             )?;
@@ -159,6 +164,7 @@ async fn update_contact(
     }
     let kind = validate_kind(payload.kind.as_deref().unwrap_or("customer"))?;
     let status = validate_status(payload.status.as_deref().unwrap_or("active"))?;
+    let credit_limit_cents = payload.credit_limit_cents.unwrap_or(0).max(0);
 
     let contact = state
         .db
@@ -167,8 +173,9 @@ async fn update_contact(
             let updated = conn.execute(
                 "UPDATE contacts
                  SET kind = ?1, name = ?2, contact_person = ?3, email = ?4, phone = ?5,
-                     address = ?6, tax_id = ?7, status = ?8, notes = ?9, updated_at = ?10
-                 WHERE id = ?11",
+                     address = ?6, tax_id = ?7, status = ?8, notes = ?9, credit_limit_cents = ?10,
+                     updated_at = ?11
+                 WHERE id = ?12",
                 params![
                     kind,
                     name,
@@ -179,6 +186,7 @@ async fn update_contact(
                     payload.tax_id.unwrap_or_default().trim(),
                     status,
                     payload.notes.unwrap_or_default().trim(),
+                    credit_limit_cents,
                     now,
                     id
                 ],
@@ -212,14 +220,16 @@ async fn delete_contact(
     Ok(Json(json!({ "deleted": true })))
 }
 
-fn fetch_contact_by_id(conn: &Connection, id: &str) -> AppResult<Option<Contact>> {
+pub fn fetch_contact_by_id(conn: &Connection, id: &str) -> AppResult<Option<Contact>> {
     let contact = conn
         .query_row(
             "SELECT
                 c.id, c.kind, c.name, c.contact_person, c.email, c.phone, c.address, c.tax_id,
-                c.status, c.notes, c.created_at, c.updated_at,
-                COALESCE((SELECT SUM(total_cents) FROM invoices WHERE contact_id = c.id AND status != 'cancelled'), 0) AS total_invoiced,
-                COALESCE((SELECT SUM(total_cents) FROM invoices WHERE contact_id = c.id AND status IN ('sent', 'overdue')), 0) AS outstanding
+                c.status, c.notes, c.credit_limit_cents, c.created_at, c.updated_at,
+                COALESCE((SELECT SUM(total_cents) FROM invoices WHERE contact_id = c.id AND status != 'cancelled'), 0)
+                  + COALESCE((SELECT SUM(total_cents) FROM pos_sales WHERE contact_id = c.id AND returned = 0), 0) AS total_invoiced,
+                COALESCE((SELECT SUM(total_cents) FROM invoices WHERE contact_id = c.id AND status IN ('sent', 'overdue')), 0)
+                  + COALESCE((SELECT SUM(total_cents - amount_paid_cents) FROM pos_sales WHERE contact_id = c.id AND returned = 0 AND payment_status != 'paid'), 0) AS outstanding
              FROM contacts c
              WHERE c.id = ?1",
             params![id],
@@ -241,10 +251,11 @@ fn map_contact_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Contact> {
         tax_id: row.get(7)?,
         status: row.get(8)?,
         notes: row.get(9)?,
-        created_at: row.get(10)?,
-        updated_at: row.get(11)?,
-        total_invoiced_cents: row.get(12)?,
-        outstanding_cents: row.get(13)?,
+        credit_limit_cents: row.get(10)?,
+        created_at: row.get(11)?,
+        updated_at: row.get(12)?,
+        total_invoiced_cents: row.get(13)?,
+        outstanding_cents: row.get(14)?,
     })
 }
 

@@ -26,6 +26,7 @@ async fn main() {
     );
 
     let db = Database::open(&config.database_path).expect("Failed to initialize SQLite database");
+    db.spawn_external_change_watcher();
 
     // Optional automated seeding when running in quick-demo Docker mode on a fresh database
     if config.seed_demo_on_boot {

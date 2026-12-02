@@ -57,6 +57,8 @@ struct SetupRequest {
     currency_code: Option<String>,
     currency_symbol: Option<String>,
     default_tax_rate: Option<f64>,
+    primary_module: Option<String>,
+    enabled_modules: Option<Vec<String>>,
     full_name: String,
     email: String,
     password: String,
@@ -125,6 +127,18 @@ async fn initial_setup(
                 .unwrap_or("$")
                 .to_string();
             let default_tax_rate = payload.default_tax_rate.unwrap_or(0.0).clamp(0.0, 100.0);
+            let raw_primary = payload
+                .primary_module
+                .as_deref()
+                .unwrap_or("retail");
+            let raw_enabled = payload
+                .enabled_modules
+                .clone()
+                .unwrap_or_else(|| vec![raw_primary.to_string()]);
+            let (primary_module, enabled_modules) =
+                crate::api::settings::normalize_modules(raw_primary, &raw_enabled)?;
+            let enabled_json = serde_json::to_string(&enabled_modules)
+                .map_err(|e| AppError::internal(format!("Failed to serialize modules: {e}")))?;
 
             conn.execute(
                 "UPDATE settings
@@ -132,9 +146,19 @@ async fn initial_setup(
                      currency_code = ?2,
                      currency_symbol = ?3,
                      default_tax_rate = ?4,
-                     updated_at = ?5
+                     primary_module = ?5,
+                     enabled_modules = ?6,
+                     updated_at = ?7
                  WHERE id = 1",
-                params![company_name, currency_code, currency_symbol, default_tax_rate, now],
+                params![
+                    company_name,
+                    currency_code,
+                    currency_symbol,
+                    default_tax_rate,
+                    primary_module,
+                    enabled_json,
+                    now
+                ],
             )?;
 
             if payload.load_demo_data {
@@ -143,6 +167,7 @@ async fn initial_setup(
                 if contact_count == 0 {
                     seed::seed_demo_data(conn, Some(&user_id))?;
                 }
+                seed::seed_enabled_modules(conn, &enabled_modules, Some(&user_id))?;
             }
 
             let token = create_session(conn, &user_id, ttl)?;

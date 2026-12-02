@@ -12,6 +12,7 @@ categories = ["web-programming::http-server"]
 argon2 = "0.5"
 axum = { version = "0.8", features = ["macros"] }
 chrono = { version = "0.4", features = ["serde"] }
+futures-util = { version = "0.3", default-features = false }
 getrandom = "0.4"
 hex = "0.4"
 rusqlite = { version = "0.34", features = ["bundled"] }

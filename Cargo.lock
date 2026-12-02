@@ -145,6 +145,7 @@ dependencies = [
  "argon2",
  "axum",
  "chrono",
+ "futures-util",
  "getrandom",
  "hex",
  "http-body-util",

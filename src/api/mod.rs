@@ -1,7 +1,10 @@
 pub mod auth;
 pub mod contacts;
 pub mod dashboard;
+pub mod events;
 pub mod invoices;
+pub mod modules;
+pub mod money;
 pub mod products;
 pub mod settings;
 pub mod tasks;
@@ -18,8 +21,11 @@ use crate::error::AppResult;
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/health", get(health_check))
+        .route("/events", get(events::stream_events))
         .nest("/auth", auth::router())
         .nest("/dashboard", dashboard::router())
+        .nest("/money", money::router())
+        .nest("/modules", modules::router())
         .nest("/contacts", contacts::router())
         .nest("/products", products::router())
         .nest("/invoices", invoices::router())

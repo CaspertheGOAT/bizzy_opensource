@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use axum::extract::{Query, State};
 use axum::routing::get;
 use axum::{Json, Router};
@@ -9,7 +11,7 @@ use crate::AppState;
 use crate::auth::AuthUser;
 use crate::error::AppResult;
 use crate::models::{
-    CategoryBreakdown, DashboardKpis, DashboardOverview, InvoiceStatusSummary,
+    CategoryBreakdown, DashboardKpis, DashboardOverview, InvoiceStatusSummary, ModuleLiveStat,
     MonthlyCashFlowPoint, ProfitAndLossStatement,
 };
 
@@ -20,6 +22,7 @@ pub fn router() -> Router<AppState> {
 #[derive(Debug, Deserialize)]
 pub struct DashboardQuery {
     pub period: Option<String>,
+    pub module: Option<String>,
 }
 
 async fn get_dashboard(
@@ -28,16 +31,26 @@ async fn get_dashboard(
     Query(query): Query<DashboardQuery>,
 ) -> AppResult<Json<DashboardOverview>> {
     let period = query.period.unwrap_or_else(|| "last_6_months".to_string());
+    let module = query
+        .module
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "all")
+        .map(ToString::to_string);
 
     let overview = state
         .db
-        .with_conn(move |conn| compute_dashboard(conn, &period))
+        .with_conn(move |conn| compute_dashboard(conn, &period, module.as_deref()))
         .await?;
 
     Ok(Json(overview))
 }
 
-fn compute_dashboard(conn: &mut Connection, period: &str) -> AppResult<DashboardOverview> {
+fn compute_dashboard(
+    conn: &mut Connection,
+    period: &str,
+    module_filter: Option<&str>,
+) -> AppResult<DashboardOverview> {
     // Keep overdue statuses fresh before aggregating
     crate::api::invoices::sync_overdue_invoices(conn)?;
 
@@ -50,9 +63,10 @@ fn compute_dashboard(conn: &mut Connection, period: &str) -> AppResult<Dashboard
     let prev_start_str = prev_start.format("%Y-%m-%d").to_string();
     let prev_end_str = prev_end.format("%Y-%m-%d").to_string();
 
-    let (revenue_cents, expenses_cents) = sum_income_expense(conn, &start_str, &end_str)?;
+    let (revenue_cents, expenses_cents) =
+        sum_income_expense(conn, &start_str, &end_str, module_filter)?;
     let (revenue_prev_cents, expenses_prev_cents) =
-        sum_income_expense(conn, &prev_start_str, &prev_end_str)?;
+        sum_income_expense(conn, &prev_start_str, &prev_end_str, module_filter)?;
 
     let net_profit_cents = revenue_cents - expenses_cents;
     let net_profit_prev_cents = revenue_prev_cents - expenses_prev_cents;
@@ -65,13 +79,8 @@ fn compute_dashboard(conn: &mut Connection, period: &str) -> AppResult<Dashboard
     let revenue_change_pct = pct_change(revenue_cents, revenue_prev_cents);
     let expenses_change_pct = pct_change(expenses_cents, expenses_prev_cents);
 
-    // Cumulative all-time cash balance across transactions
-    let total_cash_balance_cents: i64 = conn.query_row(
-        "SELECT COALESCE(SUM(CASE WHEN kind = 'income' THEN amount_cents ELSE -amount_cents END), 0)
-         FROM transactions",
-        [],
-        |r| r.get(0),
-    )?;
+    let money_accounts = crate::api::money::compute_account_balances(conn)?;
+    let total_cash_balance_cents = money_accounts.total_cents;
 
     // Invoice status summary & Accounts Receivable
     let invoice_status_summary = fetch_invoice_status_summary(conn)?;
@@ -83,6 +92,16 @@ fn compute_dashboard(conn: &mut Connection, period: &str) -> AppResult<Dashboard
         [],
         |r| r.get(0),
     )?;
+    let total_contacts_count: i64 =
+        conn.query_row("SELECT COUNT(*) FROM contacts", [], |r| r.get(0))?;
+    let total_products_count: i64 =
+        conn.query_row("SELECT COUNT(*) FROM products WHERE active = 1", [], |r| {
+            r.get(0)
+        })?;
+    let total_invoices_count: i64 =
+        conn.query_row("SELECT COUNT(*) FROM invoices", [], |r| r.get(0))?;
+    let total_transactions_count: i64 =
+        conn.query_row("SELECT COUNT(*) FROM transactions", [], |r| r.get(0))?;
 
     let low_stock_products = crate::api::products::fetch_low_stock_products(conn)?;
     let low_stock_count = low_stock_products.len() as i64;
@@ -92,18 +111,33 @@ fn compute_dashboard(conn: &mut Connection, period: &str) -> AppResult<Dashboard
         [],
         |r| r.get(0),
     )?;
+    let today_str = today.format("%Y-%m-%d").to_string();
+    let module_stats = fetch_module_live_stats(conn, &today_str)?;
 
-    let monthly_cash_flow = fetch_monthly_cash_flow(conn, today, chart_months)?;
-    let expense_by_category =
-        fetch_category_breakdown(conn, "expense", &start_str, &end_str, expenses_cents)?;
-    let income_by_category =
-        fetch_category_breakdown(conn, "income", &start_str, &end_str, revenue_cents)?;
+    let monthly_cash_flow = fetch_monthly_cash_flow(conn, today, chart_months, module_filter)?;
+    let expense_by_category = fetch_category_breakdown(
+        conn,
+        "expense",
+        &start_str,
+        &end_str,
+        expenses_cents,
+        module_filter,
+    )?;
+    let income_by_category = fetch_category_breakdown(
+        conn,
+        "income",
+        &start_str,
+        &end_str,
+        revenue_cents,
+        module_filter,
+    )?;
 
     let tax_deductible_expenses_cents: i64 = conn.query_row(
         "SELECT COALESCE(SUM(amount_cents), 0)
          FROM transactions
-         WHERE kind = 'expense' AND tax_deductible = 1 AND tx_date >= ?1 AND tx_date <= ?2",
-        params![start_str, end_str],
+         WHERE kind = 'expense' AND tax_deductible = 1 AND tx_date >= ?1 AND tx_date <= ?2
+           AND (?3 IS NULL OR module = ?3)",
+        params![start_str, end_str, module_filter],
         |r| r.get(0),
     )?;
 
@@ -116,7 +150,8 @@ fn compute_dashboard(conn: &mut Connection, period: &str) -> AppResult<Dashboard
     )?;
 
     let overdue_invoices = crate::api::invoices::fetch_overdue_and_due_soon(conn, 8)?;
-    let recent_transactions = crate::api::transactions::fetch_recent_transactions(conn, 10)?;
+    let recent_transactions =
+        crate::api::transactions::fetch_recent_transactions(conn, 10, module_filter)?;
     let upcoming_tasks = crate::api::tasks::fetch_upcoming_tasks(conn, 6)?;
 
     let profit_and_loss = ProfitAndLossStatement {
@@ -132,8 +167,12 @@ fn compute_dashboard(conn: &mut Connection, period: &str) -> AppResult<Dashboard
 
     Ok(DashboardOverview {
         period: normalized_period,
+        module_filter: module_filter.unwrap_or("all").to_string(),
         start_date: start_str,
         end_date: end_str,
+        generated_at: Utc::now().to_rfc3339(),
+        money_accounts,
+        module_stats,
         kpis: DashboardKpis {
             revenue_cents,
             revenue_prev_cents,
@@ -149,6 +188,10 @@ fn compute_dashboard(conn: &mut Connection, period: &str) -> AppResult<Dashboard
             overdue_invoice_count: invoice_status_summary.overdue_count,
             total_cash_balance_cents,
             active_customers_count,
+            total_contacts_count,
+            total_products_count,
+            total_invoices_count,
+            total_transactions_count,
             low_stock_count,
             open_tasks_count,
         },
@@ -164,18 +207,242 @@ fn compute_dashboard(conn: &mut Connection, period: &str) -> AppResult<Dashboard
     })
 }
 
+fn fetch_module_live_stats(
+    conn: &Connection,
+    today: &str,
+) -> AppResult<BTreeMap<String, ModuleLiveStat>> {
+    let mut stats = BTreeMap::new();
+
+    // 1. Retail
+    let retail_today: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM pos_sales WHERE module = 'retail' AND sale_date = ?1 AND returned = 0",
+        params![today],
+        |r| r.get(0),
+    )?;
+    let pending_pos: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM purchase_orders WHERE status = 'pending'",
+        [],
+        |r| r.get(0),
+    )?;
+    stats.insert(
+        "retail".to_string(),
+        ModuleLiveStat {
+            badge: if retail_today > 0 {
+                format!("{retail_today} today")
+            } else if pending_pos > 0 {
+                format!("{pending_pos} PO")
+            } else {
+                String::new()
+            },
+            metric_label: "Sales today".to_string(),
+            metric_value: retail_today,
+            secondary_value: pending_pos,
+        },
+    );
+
+    // 2. Wholesale
+    let open_quotes: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM quotations WHERE status = 'open'",
+        [],
+        |r| r.get(0),
+    )?;
+    let wholesale_orders: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM pos_sales WHERE module = 'wholesale' AND returned = 0",
+        [],
+        |r| r.get(0),
+    )?;
+    stats.insert(
+        "wholesale".to_string(),
+        ModuleLiveStat {
+            badge: if open_quotes > 0 {
+                format!(
+                    "{open_quotes} quote{}",
+                    if open_quotes == 1 { "" } else { "s" }
+                )
+            } else if wholesale_orders > 0 {
+                format!("{wholesale_orders} orders")
+            } else {
+                String::new()
+            },
+            metric_label: "Open quotations".to_string(),
+            metric_value: open_quotes,
+            secondary_value: wholesale_orders,
+        },
+    );
+
+    // 3. Restaurant
+    let active_kitchen: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM restaurant_orders WHERE order_status IN ('received', 'preparing', 'ready')",
+        [],
+        |r| r.get(0),
+    )?;
+    let open_tabs: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM restaurant_orders WHERE payment_status = 'open_tab' AND order_status != 'cancelled'",
+        [],
+        |r| r.get(0),
+    )?;
+    stats.insert(
+        "restaurant".to_string(),
+        ModuleLiveStat {
+            badge: if active_kitchen > 0 {
+                format!("{active_kitchen} active")
+            } else if open_tabs > 0 {
+                format!("{open_tabs} tab{}", if open_tabs == 1 { "" } else { "s" })
+            } else {
+                String::new()
+            },
+            metric_label: "Active kitchen orders".to_string(),
+            metric_value: active_kitchen,
+            secondary_value: open_tabs,
+        },
+    );
+
+    // 4. Hotel
+    let total_rooms: i64 = conn.query_row("SELECT COUNT(*) FROM hotel_rooms", [], |r| r.get(0))?;
+    let occupied_rooms: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM hotel_rooms WHERE status = 'occupied'",
+        [],
+        |r| r.get(0),
+    )?;
+    stats.insert(
+        "hotel".to_string(),
+        ModuleLiveStat {
+            badge: if total_rooms > 0 {
+                format!("{occupied_rooms}/{total_rooms} occ")
+            } else {
+                String::new()
+            },
+            metric_label: "Occupied rooms".to_string(),
+            metric_value: occupied_rooms,
+            secondary_value: total_rooms,
+        },
+    );
+
+    // 5. Service
+    let upcoming_appts: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM service_appointments WHERE status IN ('pending', 'confirmed')",
+        [],
+        |r| r.get(0),
+    )?;
+    let pending_comms: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM staff_commissions WHERE status = 'pending'",
+        [],
+        |r| r.get(0),
+    )?;
+    stats.insert(
+        "service".to_string(),
+        ModuleLiveStat {
+            badge: if upcoming_appts > 0 {
+                format!("{upcoming_appts} booked")
+            } else if pending_comms > 0 {
+                format!("{pending_comms} comm")
+            } else {
+                String::new()
+            },
+            metric_label: "Upcoming appointments".to_string(),
+            metric_value: upcoming_appts,
+            secondary_value: pending_comms,
+        },
+    );
+
+    // 6. Courier
+    let on_road: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM courier_shipments WHERE delivery_status IN ('dispatched', 'in_transit')",
+        [],
+        |r| r.get(0),
+    )?;
+    let active_vehicles: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM courier_vehicles WHERE status = 'active'",
+        [],
+        |r| r.get(0),
+    )?;
+    stats.insert(
+        "courier".to_string(),
+        ModuleLiveStat {
+            badge: if on_road > 0 {
+                format!("{on_road} on road")
+            } else if active_vehicles > 0 {
+                format!("{active_vehicles} fleet")
+            } else {
+                String::new()
+            },
+            metric_label: "Parcels on road".to_string(),
+            metric_value: on_road,
+            secondary_value: active_vehicles,
+        },
+    );
+
+    // 7. Real Estate
+    let active_leases: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM re_leases WHERE status = 'active'",
+        [],
+        |r| r.get(0),
+    )?;
+    let overdue_leases: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM re_leases WHERE status = 'active' AND paid_until < ?1",
+        params![today],
+        |r| r.get(0),
+    )?;
+    stats.insert(
+        "real_estate".to_string(),
+        ModuleLiveStat {
+            badge: if overdue_leases > 0 {
+                format!("{overdue_leases} overdue")
+            } else if active_leases > 0 {
+                format!("{active_leases} leased")
+            } else {
+                String::new()
+            },
+            metric_label: "Active leases".to_string(),
+            metric_value: active_leases,
+            secondary_value: overdue_leases,
+        },
+    );
+
+    // 8. Manufacturing
+    let open_mos: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM mfg_orders WHERE status NOT IN ('done', 'failed')",
+        [],
+        |r| r.get(0),
+    )?;
+    let batches_today: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM mfg_runs WHERE run_date = ?1",
+        params![today],
+        |r| r.get(0),
+    )?;
+    stats.insert(
+        "manufacturing".to_string(),
+        ModuleLiveStat {
+            badge: if open_mos > 0 {
+                format!("{open_mos} open")
+            } else if batches_today > 0 {
+                format!("{batches_today} today")
+            } else {
+                String::new()
+            },
+            metric_label: "Open Mfg Orders".to_string(),
+            metric_value: open_mos,
+            secondary_value: batches_today,
+        },
+    );
+
+    Ok(stats)
+}
+
 fn sum_income_expense(
     conn: &Connection,
     start_date: &str,
     end_date: &str,
+    module_filter: Option<&str>,
 ) -> AppResult<(i64, i64)> {
     let row = conn.query_row(
         "SELECT
             COALESCE(SUM(CASE WHEN kind = 'income' THEN amount_cents ELSE 0 END), 0),
             COALESCE(SUM(CASE WHEN kind = 'expense' THEN amount_cents ELSE 0 END), 0)
          FROM transactions
-         WHERE tx_date >= ?1 AND tx_date <= ?2",
-        params![start_date, end_date],
+         WHERE tx_date >= ?1 AND tx_date <= ?2
+           AND (?3 IS NULL OR module = ?3)",
+        params![start_date, end_date, module_filter],
         |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
     )?;
     Ok(row)
@@ -237,6 +504,7 @@ fn fetch_monthly_cash_flow(
     conn: &Connection,
     today: NaiveDate,
     months_count: i32,
+    module_filter: Option<&str>,
 ) -> AppResult<Vec<MonthlyCashFlowPoint>> {
     let mut points = Vec::with_capacity(months_count as usize);
 
@@ -250,8 +518,9 @@ fn fetch_monthly_cash_flow(
                 COALESCE(SUM(CASE WHEN kind = 'income' THEN amount_cents ELSE 0 END), 0),
                 COALESCE(SUM(CASE WHEN kind = 'expense' THEN amount_cents ELSE 0 END), 0)
              FROM transactions
-             WHERE substr(tx_date, 1, 7) = ?1",
-            params![ym],
+             WHERE substr(tx_date, 1, 7) = ?1
+               AND (?2 IS NULL OR module = ?2)",
+            params![ym, module_filter],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
 
@@ -273,16 +542,18 @@ fn fetch_category_breakdown(
     start_date: &str,
     end_date: &str,
     total_cents: i64,
+    module_filter: Option<&str>,
 ) -> AppResult<Vec<CategoryBreakdown>> {
     let mut stmt = conn.prepare(
         "SELECT category, COALESCE(SUM(amount_cents), 0) AS total, COUNT(*)
          FROM transactions
          WHERE kind = ?1 AND tx_date >= ?2 AND tx_date <= ?3
+           AND (?4 IS NULL OR module = ?4)
          GROUP BY category
          ORDER BY total DESC",
     )?;
 
-    let rows = stmt.query_map(params![kind, start_date, end_date], |r| {
+    let rows = stmt.query_map(params![kind, start_date, end_date, module_filter], |r| {
         let category: String = r.get(0)?;
         let amount_cents: i64 = r.get(1)?;
         let count: i64 = r.get(2)?;

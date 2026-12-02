@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="web/logo.png" alt="Bizzy Logo" width="110" />
+</p>
+
 # Bizzy
 
 **Open-source, self-hosted Business Management System built in Rust.**
@@ -8,14 +12,20 @@ Bizzy compiles into a single, fast binary with an embedded SQLite database (WAL 
 
 ## Key Features
 
-- **Dashboard & Financial Overview** — Real-time KPIs (Revenue, Expenses, Net Profit & Margin, Accounts Receivable, Cash Balance) with period-over-period comparisons, interactive Revenue vs. Expenses & Net Cash Flow charts, expense category breakdowns, invoice pipeline tracking, and actionable alerts.
+- **Odoo-Style App Switcher & Context-Aware Workspace** — During first-run setup, pick **only** the business modules you need (nothing extra clutters your workspace). Launch into the full-screen App Switcher (`⊞` menu or `Alt+A`), switch contexts via the top bar dropdown, get a module-specific sidebar inside each app, and install or remove modules anytime from **Bizzy Apps**.
+- **8 Composable Industry Modules** — Pick any combination of industry apps under one workspace (e.g., *Hotel + Restaurant* or *Retail + Wholesale + Courier*):
+  1. **Retail & Till PoS** — Cart with product variants, split Cash/M-Pesa/Bank payments, printable receipts, returns & refunds, and supplier purchase orders with moving-average costing.
+  2. **Wholesale & Bulk PoS** — Sell by pack (cartons/bales) or individual units with automatic quantity price breaks, trade customer credit limits, and convertible 14-day quotations.
+  3. **Restaurant & Kitchen** — Menu PoS by table or takeaway, Pay Now or Open Tab, forward-only Kitchen Board (`Received → Preparing → Ready → Served`), idempotent tab settlement, and sold-out controls.
+  4. **Hotel & Lodging** — Date-based room availability (prevents double-booking), walk-in check-in & reservations with deposits, balance-checked checkout, and automatic Housekeeping queue (`Requires Cleaning → Clean`).
+  5. **Services & Appointments** — Service PoS with staff attribution, automatic staff commissions & payouts, and one-tap **Complete & Charge** appointments.
+  6. **Courier & Logistics** — Parcel dispatch with `BZY-COU-XXXXX` tracking IDs, printable waybills, fleet vehicle assignment, and atomic Pay-on-Delivery (COD) collection.
+  7. **Real Estate & Rentals** — Buildings & units, active unit leases with security deposits, rent collection advancing `paid_until`, arrears/OVERDUE tracking, and lease termination.
+  8. **Manufacturing & BOM** — Bill of Materials (recipes), warehouses, Manufacturing Orders with staging & QC gates (`Pass / Rework / Scrap`), Quick Log batches, and weighted moving-average batch costing.
+- **Cash, M-Pesa & Bank Money Engine** — Live balances derived straight from the ledger (cannot drift), split payments with M-Pesa confirmation codes, and **Move Money** inter-account transfers with overdraft protection and optional transaction fee booking.
+- **Dashboard & Financial Overview** — Real-time KPIs with period-over-period comparisons, per-module filtering, interactive Revenue vs. Expenses & Net Cash Flow charts, expense category breakdowns, invoice pipeline tracking, and actionable alerts.
 - **Financial Statements & P&L** — Printable Profit & Loss statements, tax collected vs. tax-deductible expense summaries, monthly cash flow tables, and formula-safe CSV ledger exports.
-- **Invoices & Billing** — Multi-line invoice builder with automatic numbering, tax & discount calculations, status lifecycle (`draft`, `sent`, `overdue`, `paid`, `cancelled`), printable/PDF invoice sheets, automatic income recording when paid, and automatic inventory stock deduction.
-- **Expenses & Cash Flow Ledger** — Unified inflow/outflow ledger with category filtering, vendor links, payment methods, tax-deductible flags, and CSV export.
-- **Contacts (CRM)** — Track customers and suppliers with lifetime billed totals and outstanding receivables.
-- **Products & Inventory** — Catalog of physical products and services with unit cost, sale price, profit margin calculation, low-stock reorder alerts, and quick stock adjustments.
-- **Tasks & Operations** — Kanban task tracker (`To Do`, `In Progress`, `Completed`) with priorities, due dates, and contact links.
-- **Self-Hosted Security & Portability** — Argon2id password hashing, SHA-256 hashed HTTP-only session cookies, role-based access (`admin`, `manager`, `member`), light/dark mode, and one-click JSON backup exports.
+- **Core Operations (Invoices, CRM, Inventory, Tasks)** — Multi-line printable invoices, customer/supplier CRM, unified stock catalog, Kanban tasks, Argon2id auth, Light/Dark themes, and full JSON backups.
 
 ---
 
@@ -27,7 +37,7 @@ Bizzy compiles into a single, fast binary with an embedded SQLite database (WAL 
 docker compose up -d --build
 ```
 
-Open **http://localhost:8080** in your browser. On first launch, the setup wizard lets you create your administrator account, set your company currency/tax defaults, and optionally load 6 months of realistic sample financial data to explore immediately.
+Open **http://localhost:8080** in your browser. On first launch, the 2-step setup wizard lets you create your administrator account and currency defaults, pick **only the business modules** you want installed, and launch straight into a clean, real-time database-backed workspace synced live via Server-Sent Events (`/api/events`).
 
 ### Option 2: `docker build` & `docker run`
 

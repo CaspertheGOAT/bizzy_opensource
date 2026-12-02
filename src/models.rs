@@ -1,4 +1,17 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
+
+pub const ALL_MODULE_IDS: &[&str] = &[
+    "retail",
+    "wholesale",
+    "restaurant",
+    "hotel",
+    "service",
+    "courier",
+    "real_estate",
+    "manufacturing",
+];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct User {
@@ -25,7 +38,48 @@ pub struct BusinessSettings {
     pub invoice_prefix: String,
     pub payment_terms_days: i64,
     pub fiscal_year_start_month: i64,
+    pub primary_module: String,
+    pub enabled_modules: Vec<String>,
     pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModuleDescriptor {
+    pub id: String,
+    pub name: String,
+    pub short_name: String,
+    pub tagline: String,
+    pub enabled: bool,
+    pub is_primary: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PaymentPart {
+    pub account: String, // "Cash" | "Mpesa" | "Bank"
+    pub amount_cents: i64,
+    #[serde(default)]
+    pub mpesa_code: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MoneyAccountsSummary {
+    pub cash_cents: i64,
+    pub mpesa_cents: i64,
+    pub bank_cents: i64,
+    pub total_cents: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MoneyTransfer {
+    pub id: String,
+    pub from_account: String,
+    pub to_account: String,
+    pub amount_cents: i64,
+    pub fee_cents: i64,
+    pub reference: String,
+    pub notes: String,
+    pub transfer_date: String,
+    pub created_at: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -40,10 +94,26 @@ pub struct Contact {
     pub tax_id: String,
     pub status: String,
     pub notes: String,
+    pub credit_limit_cents: i64,
     pub total_invoiced_cents: i64,
     pub outstanding_cents: i64,
     pub created_at: String,
     pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PriceBreak {
+    pub min_qty: i64,
+    pub unit_price_cents: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProductVariant {
+    pub name: String,
+    #[serde(default)]
+    pub price_hike_cents: i64,
+    #[serde(default)]
+    pub stock_qty: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -56,6 +126,13 @@ pub struct Product {
     pub description: String,
     pub unit_cost_cents: i64,
     pub unit_price_cents: i64,
+    pub wholesale_price_cents: i64,
+    pub pack_size: i64,
+    pub pack_name: String,
+    pub price_breaks: Vec<PriceBreak>,
+    pub variants: Vec<ProductVariant>,
+    pub manufacturing_role: String,
+    pub uom: String,
     pub stock_qty: i64,
     pub reorder_level: i64,
     pub active: bool,
@@ -106,6 +183,9 @@ pub struct Transaction {
     pub amount_cents: i64,
     pub tx_date: String,
     pub payment_method: String,
+    pub account: String,
+    pub module: String,
+    pub mpesa_code: String,
     pub reference: String,
     pub contact_id: Option<String>,
     pub contact_name: Option<String>,
@@ -133,10 +213,22 @@ pub struct TaskItem {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModuleLiveStat {
+    pub badge: String,
+    pub metric_label: String,
+    pub metric_value: i64,
+    pub secondary_value: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DashboardOverview {
     pub period: String,
+    pub module_filter: String,
     pub start_date: String,
     pub end_date: String,
+    pub generated_at: String,
+    pub money_accounts: MoneyAccountsSummary,
+    pub module_stats: BTreeMap<String, ModuleLiveStat>,
     pub kpis: DashboardKpis,
     pub monthly_cash_flow: Vec<MonthlyCashFlowPoint>,
     pub expense_by_category: Vec<CategoryBreakdown>,
@@ -165,14 +257,18 @@ pub struct DashboardKpis {
     pub overdue_invoice_count: i64,
     pub total_cash_balance_cents: i64,
     pub active_customers_count: i64,
+    pub total_contacts_count: i64,
+    pub total_products_count: i64,
+    pub total_invoices_count: i64,
+    pub total_transactions_count: i64,
     pub low_stock_count: i64,
     pub open_tasks_count: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MonthlyCashFlowPoint {
-    pub month: String, // YYYY-MM
-    pub label: String, // e.g., "Dec 2026"
+    pub month: String,
+    pub label: String,
     pub revenue_cents: i64,
     pub expenses_cents: i64,
     pub net_cents: i64,
