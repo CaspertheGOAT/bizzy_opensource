@@ -1,0 +1,31 @@
+services:
+  bizzy:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: bizzy:latest
+    container_name: bizzy
+    restart: unless-stopped
+    ports:
+      - "${BIZZY_PORT:-8080}:8080"
+    environment:
+      BIZZY_HOST: "0.0.0.0"
+      BIZZY_PORT: "8080"
+      BIZZY_DB_PATH: "/data/bizzy.db"
+      BIZZY_SESSION_TTL_DAYS: "${BIZZY_SESSION_TTL_DAYS:-14}"
+      BIZZY_COOKIE_SECURE: "${BIZZY_COOKIE_SECURE:-false}"
+      # Set to true to auto-seed sample financials on a brand-new database
+      BIZZY_SEED_DEMO: "${BIZZY_SEED_DEMO:-false}"
+      RUST_LOG: "${RUST_LOG:-bizzy=info,tower_http=info}"
+    volumes:
+      - bizzy_data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+
+volumes:
+  bizzy_data:
+    driver: local
