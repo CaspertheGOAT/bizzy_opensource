@@ -1082,6 +1082,320 @@ pub fn seed_enabled_modules(
                     )?;
                 }
             }
+            "projects" => {
+                let p_count: i64 =
+                    tx.query_row("SELECT COUNT(*) FROM pm_projects", [], |r| r.get(0))?;
+                if p_count == 0 {
+                    let p1 = Uuid::new_v4().to_string();
+                    let p2 = Uuid::new_v4().to_string();
+                    tx.execute(
+                        "INSERT INTO pm_projects (id, code, name, client_name, manager_name, status, billing_type, budget_cents, hourly_rate_cents, start_date, due_date, notes, created_by, created_at, updated_at)
+                         VALUES (?1, 'PRJ-261201-01', 'ERP Cloud Rollout', 'Apex Logistics Ltd', 'Amina Mwangi', 'active', 'fixed', 4800000, 450000, ?2, ?3, 'Multi-branch ERP deployment & training', ?4, ?5, ?5)",
+                        params![p1, (today - Duration::days(18)).format("%Y-%m-%d").to_string(), (today + Duration::days(32)).format("%Y-%m-%d").to_string(), creator_id, now],
+                    )?;
+                    tx.execute(
+                        "INSERT INTO pm_projects (id, code, name, client_name, manager_name, status, billing_type, budget_cents, hourly_rate_cents, start_date, due_date, notes, created_by, created_at, updated_at)
+                         VALUES (?1, 'PRJ-261203-02', 'Mobile App Redesign', 'Savannah Health', 'David Otieno', 'active', 'hourly', 2200000, 350000, ?2, ?3, 'Patient portal UX overhaul', ?4, ?5, ?5)",
+                        params![p2, (today - Duration::days(7)).format("%Y-%m-%d").to_string(), (today + Duration::days(21)).format("%Y-%m-%d").to_string(), creator_id, now],
+                    )?;
+                    let m1 = Uuid::new_v4().to_string();
+                    tx.execute(
+                        "INSERT INTO pm_milestones (id, project_id, title, due_date, amount_cents, status, paid_cents, sort_order, created_at)
+                         VALUES (?1, ?2, 'Discovery & Architecture Sign-Off', ?3, 1800000, 'billed', 1800000, 0, ?4)",
+                        params![m1, p1, (today - Duration::days(5)).format("%Y-%m-%d").to_string(), now],
+                    )?;
+                    tx.execute(
+                        "INSERT INTO pm_milestones (id, project_id, title, due_date, amount_cents, status, paid_cents, sort_order, created_at)
+                         VALUES (?1, ?2, 'Production Cutover & Staff Training', ?3, 3000000, 'in_progress', 0, 1, ?4)",
+                        params![Uuid::new_v4().to_string(), p1, (today + Duration::days(25)).format("%Y-%m-%d").to_string(), now],
+                    )?;
+                    for (pid, title, assignee, status, prio, hrs) in [
+                        (&p1, "Migrate legacy chart of accounts", "Amina Mwangi", "done", "high", 8.0),
+                        (&p1, "Configure warehouse barcode scanners", "Brian Kamau", "in_progress", "high", 12.0),
+                        (&p1, "Run UAT with branch cashiers", "Amina Mwangi", "review", "medium", 6.0),
+                        (&p2, "Interactive Figma component kit", "David Otieno", "in_progress", "high", 16.0),
+                        (&p2, "Build M-Pesa checkout screen", "Faith Njeri", "backlog", "medium", 10.0),
+                    ] {
+                        tx.execute(
+                            "INSERT INTO pm_tasks (id, project_id, title, assignee_name, status, priority, due_date, estimated_hours, created_at, updated_at)
+                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
+                            params![Uuid::new_v4().to_string(), pid, title, assignee, status, prio, (today + Duration::days(10)).format("%Y-%m-%d").to_string(), hrs, now],
+                        )?;
+                    }
+                    tx.execute(
+                        "INSERT INTO pm_time_logs (id, project_id, member_name, log_date, hours, billable, hourly_rate_cents, billed, description, created_at)
+                         VALUES (?1, ?2, 'David Otieno', ?3, 6.5, 1, 350000, 0, 'Prototype wireframes & usability review', ?4)",
+                        params![Uuid::new_v4().to_string(), p2, today_str, now],
+                    )?;
+                    tx.execute(
+                        "INSERT INTO pm_expenses (id, project_id, category, description, amount_cents, expense_date, account, reference, created_by, created_at)
+                         VALUES (?1, ?2, 'Cloud Hosting', 'Staging VPS cluster & SSL certificates', 185000, ?3, 'Bank', 'PRJ-HOST-01', ?4, ?5)",
+                        params![Uuid::new_v4().to_string(), p1, today_str, creator_id, now],
+                    )?;
+                }
+            }
+            "hr_payroll" => {
+                let e_count: i64 =
+                    tx.query_row("SELECT COUNT(*) FROM hr_employees", [], |r| r.get(0))?;
+                if e_count == 0 {
+                    let e1 = Uuid::new_v4().to_string();
+                    let e2 = Uuid::new_v4().to_string();
+                    let e3 = Uuid::new_v4().to_string();
+                    for (id, code, name, role, dept, base, allow, tax, acct, det) in [
+                        (&e1, "EMP-001", "Grace Wambui", "Operations Manager", "Operations", 12500000_i64, 1500000_i64, 2400000_i64, "Bank", "KCB 1104829100"),
+                        (&e2, "EMP-002", "Samuel Omondi", "Lead Technician", "Engineering", 8500000, 1000000, 1450000, "Mpesa", "+254 712 440 812"),
+                        (&e3, "EMP-003", "Beatrice Mutua", "Accounts & Admin", "Finance", 7200000, 800000, 1100000, "Bank", "Equity 0190283746"),
+                    ] {
+                        tx.execute(
+                            "INSERT INTO hr_employees (id, emp_code, full_name, role_title, department, employment_type, base_salary_cents, allowances_cents, tax_deduction_cents, other_deduction_cents, payout_account, payout_details, hire_date, status, created_at, updated_at)
+                             VALUES (?1, ?2, ?3, ?4, ?5, 'full_time', ?6, ?7, ?8, 250000, ?9, ?10, ?11, 'active', ?12, ?12)",
+                            params![id, code, name, role, dept, base, allow, tax, acct, det, (today - Duration::days(320)).format("%Y-%m-%d").to_string(), now],
+                        )?;
+                    }
+                    tx.execute(
+                        "INSERT INTO hr_leave_requests (id, employee_id, employee_name, leave_type, start_date, end_date, days, status, reason, created_at)
+                         VALUES (?1, ?2, 'Samuel Omondi', 'annual', ?3, ?4, 3, 'pending', 'Family travel', ?5)",
+                        params![Uuid::new_v4().to_string(), e2, (today + Duration::days(6)).format("%Y-%m-%d").to_string(), (today + Duration::days(9)).format("%Y-%m-%d").to_string(), now],
+                    )?;
+                    tx.execute(
+                        "INSERT INTO hr_advances (id, employee_id, employee_name, amount_cents, repaid_cents, account, advance_date, status, notes, created_by, created_at)
+                         VALUES (?1, ?2, 'Samuel Omondi', 1500000, 0, 'Mpesa', ?3, 'open', 'Mid-month advance — deduct next payroll', ?4, ?5)",
+                        params![Uuid::new_v4().to_string(), e2, (today - Duration::days(6)).format("%Y-%m-%d").to_string(), creator_id, now],
+                    )?;
+                }
+            }
+            "crm_pipeline" => {
+                let d_count: i64 =
+                    tx.query_row("SELECT COUNT(*) FROM crm_deals", [], |r| r.get(0))?;
+                if d_count == 0 {
+                    let d1 = Uuid::new_v4().to_string();
+                    let d2 = Uuid::new_v4().to_string();
+                    let d3 = Uuid::new_v4().to_string();
+                    for (id, code, title, contact, comp, stage, val, prob, src) in [
+                        (&d1, "DEAL-2612-01", "Annual Fleet GPS Supply", "Peter Njoroge", "Rift Valley Hauliers", "negotiation", 6500000_i64, 80_i64, "Referral"),
+                        (&d2, "DEAL-2612-02", "Retail Branch PoS Bundle (6 Tills)", "Aisha Hassan", "Coastline Supermart", "proposal", 4200000, 60, "Inbound"),
+                        (&d3, "DEAL-2612-03", "Corporate Catering Retainer", "Kevin Kipchoge", "Kilimani Tech Hub", "qualified", 2800000, 35, "LinkedIn"),
+                    ] {
+                        tx.execute(
+                            "INSERT INTO crm_deals (id, deal_code, title, contact_name, company_name, owner_name, stage, value_cents, probability_pct, expected_close_date, source, created_by, created_at, updated_at)
+                             VALUES (?1, ?2, ?3, ?4, ?5, 'Sales Team', ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12)",
+                            params![id, code, title, contact, comp, stage, val, prob, (today + Duration::days(14)).format("%Y-%m-%d").to_string(), src, creator_id, now],
+                        )?;
+                    }
+                    tx.execute(
+                        "INSERT INTO crm_activities (id, deal_id, activity_type, summary, due_date, completed, created_by, created_at)
+                         VALUES (?1, ?2, 'call', 'Confirm final hardware discount with procurement director', ?3, 0, ?4, ?5)",
+                        params![Uuid::new_v4().to_string(), d1, (today + Duration::days(1)).format("%Y-%m-%d").to_string(), creator_id, now],
+                    )?;
+                }
+            }
+            "subscriptions" => {
+                let s_count: i64 =
+                    tx.query_row("SELECT COUNT(*) FROM sub_plans", [], |r| r.get(0))?;
+                if s_count == 0 {
+                    let pl1 = Uuid::new_v4().to_string();
+                    let pl2 = Uuid::new_v4().to_string();
+                    tx.execute(
+                        "INSERT INTO sub_plans (id, name, billing_cycle, price_cents, grace_days, description, active, created_at)
+                         VALUES (?1, 'Pro Monthly Membership', 'monthly', 550000, 5, 'Full access + priority support', 1, ?2)",
+                        params![pl1, now],
+                    )?;
+                    tx.execute(
+                        "INSERT INTO sub_plans (id, name, billing_cycle, price_cents, grace_days, description, active, created_at)
+                         VALUES (?1, 'Enterprise Quarterly', 'quarterly', 1500000, 7, 'Team seats + quarterly review', 1, ?2)",
+                        params![pl2, now],
+                    )?;
+                    tx.execute(
+                        "INSERT INTO sub_members (id, member_code, plan_id, plan_name, billing_cycle, price_cents, member_name, phone, email, status, start_date, next_billing_date, last_paid_date, total_paid_cents, created_at, updated_at)
+                         VALUES (?1, 'SUB-2612-01', ?2, 'Pro Monthly Membership', 'monthly', 550000, 'Lydia Chebet', '+254 701 334 900', 'lydia@example.com', 'active', ?3, ?4, ?3, 550000, ?5, ?5)",
+                        params![Uuid::new_v4().to_string(), pl1, (today - Duration::days(12)).format("%Y-%m-%d").to_string(), (today + Duration::days(18)).format("%Y-%m-%d").to_string(), now],
+                    )?;
+                    tx.execute(
+                        "INSERT INTO sub_members (id, member_code, plan_id, plan_name, billing_cycle, price_cents, member_name, phone, email, status, start_date, next_billing_date, last_paid_date, total_paid_cents, created_at, updated_at)
+                         VALUES (?1, 'SUB-2612-02', ?2, 'Enterprise Quarterly', 'quarterly', 1500000, 'Westlands Co-Work Ltd', '+254 720 882 110', 'billing@westlandscowork.example', 'active', ?3, ?4, ?3, 1500000, ?5, ?5)",
+                        params![Uuid::new_v4().to_string(), pl2, (today - Duration::days(98)).format("%Y-%m-%d").to_string(), (today - Duration::days(8)).format("%Y-%m-%d").to_string(), now],
+                    )?;
+                }
+            }
+            "assets" => {
+                let a_count: i64 =
+                    tx.query_row("SELECT COUNT(*) FROM fixed_assets", [], |r| r.get(0))?;
+                if a_count == 0 {
+                    let a1 = Uuid::new_v4().to_string();
+                    let a2 = Uuid::new_v4().to_string();
+                    tx.execute(
+                        "INSERT INTO fixed_assets (id, asset_tag, name, category, serial_number, purchase_date, purchase_cost_cents, salvage_value_cents, useful_life_years, custodian_name, location, status, next_service_date, created_at, updated_at)
+                         VALUES (?1, 'AST-GEN-01', '30kVA Standby Diesel Generator', 'Machinery', 'PERK-30K-8821', ?2, 185000000, 25000000, 10, 'Facilities Team', 'HQ Compound', 'active', ?3, ?4, ?4)",
+                        params![a1, (today - Duration::days(410)).format("%Y-%m-%d").to_string(), (today + Duration::days(12)).format("%Y-%m-%d").to_string(), now],
+                    )?;
+                    tx.execute(
+                        "INSERT INTO fixed_assets (id, asset_tag, name, category, serial_number, purchase_date, purchase_cost_cents, salvage_value_cents, useful_life_years, custodian_name, location, status, next_service_date, created_at, updated_at)
+                         VALUES (?1, 'AST-IT-04', 'MacBook Pro 16\" M3', 'IT Hardware', 'C02YM429MD6R', ?2, 34000000, 4000000, 4, 'David Otieno', 'Design Desk', 'active', NULL, ?3, ?3)",
+                        params![a2, (today - Duration::days(180)).format("%Y-%m-%d").to_string(), now],
+                    )?;
+                    tx.execute(
+                        "INSERT INTO asset_maintenance (id, asset_id, asset_tag, asset_name, work_type, description, vendor_name, scheduled_date, cost_cents, account, status, created_by, created_at)
+                         VALUES (?1, ?2, 'AST-GEN-01', '30kVA Standby Diesel Generator', 'preventive', '250-hour oil & fuel filter service', 'PowerCare Engineers', ?3, 1850000, 'Bank', 'scheduled', ?4, ?5)",
+                        params![Uuid::new_v4().to_string(), a1, (today + Duration::days(5)).format("%Y-%m-%d").to_string(), creator_id, now],
+                    )?;
+                }
+            }
+            "helpdesk" => {
+                let t_count: i64 =
+                    tx.query_row("SELECT COUNT(*) FROM hd_tickets", [], |r| r.get(0))?;
+                if t_count == 0 {
+                    let t1 = Uuid::new_v4().to_string();
+                    tx.execute(
+                        "INSERT INTO hd_tickets (id, ticket_code, subject, description, customer_name, customer_phone, category, priority, status, assignee_name, sla_due_at, billable_cents, amount_paid_cents, payment_status, created_by, created_at, updated_at)
+                         VALUES (?1, 'TKT-2612-01', 'Thermal receipt printer paper jam & calibration', 'Printer feeds blank slips after firmware update', 'Umoja Mini-Mart', '+254 711 553 201', 'Hardware Repair', 'urgent', 'in_progress', 'Samuel Omondi', ?2, 350000, 0, 'unpaid', ?3, ?4, ?4)",
+                        params![t1, (Utc::now() + Duration::hours(3)).to_rfc3339(), creator_id, now],
+                    )?;
+                    tx.execute(
+                        "INSERT INTO hd_tickets (id, ticket_code, subject, description, customer_name, customer_phone, category, priority, status, assignee_name, sla_due_at, billable_cents, amount_paid_cents, payment_status, created_by, created_at, updated_at)
+                         VALUES (?1, 'TKT-2612-02', 'Add 2 new cashier logins for weekend shift', 'Need restricted PoS-only roles created', 'Coastline Supermart', '+254 722 908 114', 'Account Setup', 'medium', 'open', 'Support Desk', ?2, 0, 0, 'none', ?3, ?4, ?4)",
+                        params![Uuid::new_v4().to_string(), (Utc::now() + Duration::hours(20)).to_rfc3339(), creator_id, now],
+                    )?;
+                    tx.execute(
+                        "INSERT INTO hd_comments (id, ticket_id, author_name, is_internal, body, created_at)
+                         VALUES (?1, ?2, 'Samuel Omondi', 1, 'Replacement thermal sensor head confirmed in store; visiting site at 2 PM.', ?3)",
+                        params![Uuid::new_v4().to_string(), t1, now],
+                    )?;
+                }
+            }
+            "clinic" => {
+                let c_count: i64 =
+                    tx.query_row("SELECT COUNT(*) FROM clinic_patients", [], |r| r.get(0))?;
+                if c_count == 0 {
+                    let pt1 = Uuid::new_v4().to_string();
+                    let pt2 = Uuid::new_v4().to_string();
+                    tx.execute(
+                        "INSERT INTO clinic_patients (id, patient_code, full_name, phone, date_of_birth, gender, blood_group, allergies, insurance_provider, insurance_number, created_at, updated_at)
+                         VALUES (?1, 'PAT-2612-01', 'Esther Nyambura', '+254 718 220 441', '1991-06-14', 'Female', 'O+', 'Penicillin', 'Jubilee Health', 'JUB-884120', ?2, ?2)",
+                        params![pt1, now],
+                    )?;
+                    tx.execute(
+                        "INSERT INTO clinic_patients (id, patient_code, full_name, phone, date_of_birth, gender, blood_group, allergies, insurance_provider, insurance_number, created_at, updated_at)
+                         VALUES (?1, 'PAT-2612-02', 'Joseph Kariuki', '+254 729 661 003', '1985-11-02', 'Male', 'A+', 'None known', '', '', ?2, ?2)",
+                        params![pt2, now],
+                    )?;
+                    tx.execute(
+                        "INSERT INTO pharmacy_batches (id, product_name, batch_no, expiry_date, qty_remaining, unit_cost_cents, unit_price_cents, created_at)
+                         VALUES (?1, 'Amoxicillin 500mg Caps (Strip of 10)', 'AMX-26A', ?2, 48, 12000, 35000, ?3)",
+                        params![Uuid::new_v4().to_string(), (today + Duration::days(240)).format("%Y-%m-%d").to_string(), now],
+                    )?;
+                    tx.execute(
+                        "INSERT INTO pharmacy_batches (id, product_name, batch_no, expiry_date, qty_remaining, unit_cost_cents, unit_price_cents, created_at)
+                         VALUES (?1, 'Paracetamol 500mg Tabs (Strip of 10)', 'PCM-25Z', ?2, 18, 4500, 15000, ?3)",
+                        params![Uuid::new_v4().to_string(), (today + Duration::days(32)).format("%Y-%m-%d").to_string(), now],
+                    )?;
+                    tx.execute(
+                        "INSERT INTO clinic_visits (id, visit_code, patient_id, patient_name, doctor_name, visit_date, chief_complaint, diagnosis, prescription_notes, consultation_fee_cents, pharmacy_total_cents, total_cents, insurance_covered_cents, amount_paid_cents, payment_status, status, items_json, created_by, created_at, updated_at)
+                         VALUES (?1, 'VST-2612-01', ?2, 'Esther Nyambura', 'Dr. Fatuma Ali', ?3, 'Persistent fever and sore throat (3 days)', 'Acute bacterial pharyngitis', 'Azithromycin 500mg OD x3 days (penicillin-allergic)', 250000, 0, 250000, 0, 0, 'unpaid', 'dispensing', '[]', ?4, ?5, ?5)",
+                        params![Uuid::new_v4().to_string(), pt1, today_str, creator_id, now],
+                    )?;
+                }
+            }
+            "workshop" => {
+                let v_count: i64 =
+                    tx.query_row("SELECT COUNT(*) FROM ws_vehicles", [], |r| r.get(0))?;
+                if v_count == 0 {
+                    let v1 = Uuid::new_v4().to_string();
+                    let v2 = Uuid::new_v4().to_string();
+                    tx.execute(
+                        "INSERT INTO ws_vehicles (id, plate_number, make, model, year, color, owner_name, owner_phone, mileage_km, created_at, updated_at)
+                         VALUES (?1, 'KDJ 412M', 'Toyota', 'Fielder', 2018, 'Silver', 'Martin Ndegwa', '+254 714 902 331', 84200, ?2, ?2)",
+                        params![v1, now],
+                    )?;
+                    tx.execute(
+                        "INSERT INTO ws_vehicles (id, plate_number, make, model, year, color, owner_name, owner_phone, mileage_km, created_at, updated_at)
+                         VALUES (?1, 'KDM 809K', 'Subaru', 'Forester', 2019, 'Pearl White', 'Caroline Achieng', '+254 726 118 450', 61500, ?2, ?2)",
+                        params![v2, now],
+                    )?;
+                    let lines = serde_json::json!([
+                        {"kind":"part","product_id":null,"description":"5W-30 Full Synthetic Engine Oil (4L)","quantity":1.0,"unit_price_cents":580000,"line_total_cents":580000},
+                        {"kind":"part","product_id":null,"description":"Front Ceramic Brake Pads Set","quantity":1.0,"unit_price_cents":450000,"line_total_cents":450000},
+                        {"kind":"labor","product_id":null,"description":"Major Service & Brake Overhaul Labor","quantity":1.0,"unit_price_cents":350000,"line_total_cents":350000}
+                    ]).to_string();
+                    tx.execute(
+                        "INSERT INTO ws_job_cards (id, job_code, vehicle_id, plate_number, vehicle_label, owner_name, owner_phone, mechanic_name, complaint, diagnosis, status, lines_json, parts_cents, labor_cents, total_cents, amount_paid_cents, payment_status, mileage_in, created_by, created_at, updated_at)
+                         VALUES (?1, 'JOB-2612-01', ?2, 'KDJ 412M', '2018 Toyota Fielder', 'Martin Ndegwa', '+254 714 902 331', 'John Mwema', '80,000km service & front brake squeal', 'Front pads worn to 2mm; oil filter due', 'in_bay', ?3, 1030000, 350000, 1380000, 0, 'unpaid', 84200, ?4, ?5, ?5)",
+                        params![Uuid::new_v4().to_string(), v1, lines, creator_id, now],
+                    )?;
+                }
+            }
+            "academy" => {
+                let c_count: i64 =
+                    tx.query_row("SELECT COUNT(*) FROM edu_courses", [], |r| r.get(0))?;
+                if c_count == 0 {
+                    let c1 = Uuid::new_v4().to_string();
+                    let s1 = Uuid::new_v4().to_string();
+                    let s2 = Uuid::new_v4().to_string();
+                    tx.execute(
+                        "INSERT INTO edu_courses (id, code, title, instructor_name, term_label, fee_cents, capacity, schedule_text, status, created_at)
+                         VALUES (?1, 'FS-101', 'Full-Stack Web Engineering Bootcamp', 'Eng. Victor Ochieng', 'Term 1 2026', 4500000, 25, 'Mon–Thu · 6:00 PM – 8:30 PM', 'active', ?2)",
+                        params![c1, now],
+                    )?;
+                    tx.execute(
+                        "INSERT INTO edu_students (id, student_code, full_name, guardian_name, phone, email, status, created_at)
+                         VALUES (?1, 'STU-2601', 'Brenda Wanjiru', 'Paul Wanjiru', '+254 705 112 889', 'brenda@example.com', 'active', ?2)",
+                        params![s1, now],
+                    )?;
+                    tx.execute(
+                        "INSERT INTO edu_students (id, student_code, full_name, guardian_name, phone, email, status, created_at)
+                         VALUES (?1, 'STU-2602', 'Ian Kiprotich', 'Self', '+254 719 778 231', 'ian@example.com', 'active', ?2)",
+                        params![s2, now],
+                    )?;
+                    tx.execute(
+                        "INSERT INTO edu_enrollments (id, course_id, course_title, term_label, student_id, student_name, fee_cents, discount_cents, paid_cents, status, enrolled_date, created_at)
+                         VALUES (?1, ?2, 'Full-Stack Web Engineering Bootcamp', 'Term 1 2026', ?3, 'Brenda Wanjiru', 4500000, 0, 2500000, 'enrolled', ?4, ?5)",
+                        params![Uuid::new_v4().to_string(), c1, s1, today_str, now],
+                    )?;
+                    tx.execute(
+                        "INSERT INTO edu_enrollments (id, course_id, course_title, term_label, student_id, student_name, fee_cents, discount_cents, paid_cents, status, enrolled_date, created_at)
+                         VALUES (?1, ?2, 'Full-Stack Web Engineering Bootcamp', 'Term 1 2026', ?3, 'Ian Kiprotich', 4500000, 500000, 4000000, 'enrolled', ?4, ?5)",
+                        params![Uuid::new_v4().to_string(), c1, s2, today_str, now],
+                    )?;
+                }
+            }
+            "events" => {
+                let ev_count: i64 =
+                    tx.query_row("SELECT COUNT(*) FROM ev_events", [], |r| r.get(0))?;
+                if ev_count == 0 {
+                    let ev1 = Uuid::new_v4().to_string();
+                    let t_reg = Uuid::new_v4().to_string();
+                    let t_vip = Uuid::new_v4().to_string();
+                    tx.execute(
+                        "INSERT INTO ev_events (id, event_code, title, venue, event_date, start_time, capacity, status, description, created_by, created_at, updated_at)
+                         VALUES (?1, 'EVT-2612-01', 'Nairobi Founders & SME Summit', 'Sarit Expo Centre', ?2, '09:00', 250, 'on_sale', 'Full-day entrepreneurship conference, expo & networking', ?3, ?4, ?4)",
+                        params![ev1, (today + Duration::days(18)).format("%Y-%m-%d").to_string(), creator_id, now],
+                    )?;
+                    tx.execute(
+                        "INSERT INTO ev_tiers (id, event_id, name, price_cents, capacity, sold_count, created_at)
+                         VALUES (?1, ?2, 'Regular Pass', 250000, 200, 2, ?3)",
+                        params![t_reg, ev1, now],
+                    )?;
+                    tx.execute(
+                        "INSERT INTO ev_tiers (id, event_id, name, price_cents, capacity, sold_count, created_at)
+                         VALUES (?1, ?2, 'VIP Lounge Pass', 750000, 50, 1, ?3)",
+                        params![t_vip, ev1, now],
+                    )?;
+                    tx.execute(
+                        "INSERT INTO ev_tickets (id, ticket_code, event_id, event_title, tier_id, tier_name, attendee_name, attendee_phone, quantity, total_cents, payment_summary, checked_in, created_at)
+                         VALUES (?1, 'BZY-EVT-261201', ?2, 'Nairobi Founders & SME Summit', ?3, 'Regular Pass', 'Miriam Muthoni', '+254 713 884 120', 2, 500000, 'M-Pesa', 0, ?4)",
+                        params![Uuid::new_v4().to_string(), ev1, t_reg, now],
+                    )?;
+                    tx.execute(
+                        "INSERT INTO ev_tickets (id, ticket_code, event_id, event_title, tier_id, tier_name, attendee_name, attendee_phone, quantity, total_cents, payment_summary, checked_in, created_at)
+                         VALUES (?1, 'BZY-EVT-261202', ?2, 'Nairobi Founders & SME Summit', ?3, 'VIP Lounge Pass', 'Daniel Kimani', '+254 722 310 558', 1, 750000, 'Bank', 1, ?4)",
+                        params![Uuid::new_v4().to_string(), ev1, t_vip, now],
+                    )?;
+                    tx.execute(
+                        "INSERT INTO ev_expenses (id, event_id, category, vendor_name, description, amount_cents, account, expense_date, created_by, created_at)
+                         VALUES (?1, ?2, 'AV & Staging', 'SoundWave Pro Kenya', 'Stage PA system, lighting & LED backdrop deposit', 320000, 'Bank', ?3, ?4, ?5)",
+                        params![Uuid::new_v4().to_string(), ev1, today_str, creator_id, now],
+                    )?;
+                }
+            }
             _ => {}
         }
     }

@@ -426,6 +426,273 @@ fn fetch_module_live_stats(
         },
     );
 
+    // 9. Project Management
+    let active_projects: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM pm_projects WHERE status IN ('planning', 'active')",
+        [],
+        |r| r.get(0),
+    )?;
+    let open_pm_tasks: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM pm_tasks WHERE status != 'done'",
+        [],
+        |r| r.get(0),
+    )?;
+    stats.insert(
+        "projects".to_string(),
+        ModuleLiveStat {
+            badge: if active_projects > 0 {
+                format!("{active_projects} active")
+            } else if open_pm_tasks > 0 {
+                format!("{open_pm_tasks} tasks")
+            } else {
+                String::new()
+            },
+            metric_label: "Active projects".to_string(),
+            metric_value: active_projects,
+            secondary_value: open_pm_tasks,
+        },
+    );
+
+    // 10. HR & Payroll
+    let active_staff: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM hr_employees WHERE status = 'active'",
+        [],
+        |r| r.get(0),
+    )?;
+    let pending_leave: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM hr_leave_requests WHERE status = 'pending'",
+        [],
+        |r| r.get(0),
+    )?;
+    stats.insert(
+        "hr_payroll".to_string(),
+        ModuleLiveStat {
+            badge: if pending_leave > 0 {
+                format!("{pending_leave} leave")
+            } else if active_staff > 0 {
+                format!("{active_staff} staff")
+            } else {
+                String::new()
+            },
+            metric_label: "Active staff".to_string(),
+            metric_value: active_staff,
+            secondary_value: pending_leave,
+        },
+    );
+
+    // 11. Sales CRM & Pipeline
+    let open_deals: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM crm_deals WHERE stage NOT IN ('won', 'lost')",
+        [],
+        |r| r.get(0),
+    )?;
+    let won_deals: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM crm_deals WHERE stage = 'won'",
+        [],
+        |r| r.get(0),
+    )?;
+    stats.insert(
+        "crm_pipeline".to_string(),
+        ModuleLiveStat {
+            badge: if open_deals > 0 {
+                format!("{open_deals} open")
+            } else if won_deals > 0 {
+                format!("{won_deals} won")
+            } else {
+                String::new()
+            },
+            metric_label: "Open deals".to_string(),
+            metric_value: open_deals,
+            secondary_value: won_deals,
+        },
+    );
+
+    // 12. Subscriptions & Memberships
+    let active_subs: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM sub_members WHERE status = 'active'",
+        [],
+        |r| r.get(0),
+    )?;
+    let overdue_subs: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM sub_members WHERE status = 'active' AND next_billing_date < ?1",
+        params![today],
+        |r| r.get(0),
+    )?;
+    stats.insert(
+        "subscriptions".to_string(),
+        ModuleLiveStat {
+            badge: if overdue_subs > 0 {
+                format!("{overdue_subs} due")
+            } else if active_subs > 0 {
+                format!("{active_subs} active")
+            } else {
+                String::new()
+            },
+            metric_label: "Active subscribers".to_string(),
+            metric_value: active_subs,
+            secondary_value: overdue_subs,
+        },
+    );
+
+    // 13. Assets, Fleet & Maintenance
+    let total_assets: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM fixed_assets WHERE status != 'disposed'",
+        [],
+        |r| r.get(0),
+    )?;
+    let open_maint: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM asset_maintenance WHERE status != 'completed'",
+        [],
+        |r| r.get(0),
+    )?;
+    stats.insert(
+        "assets".to_string(),
+        ModuleLiveStat {
+            badge: if open_maint > 0 {
+                format!("{open_maint} maint")
+            } else if total_assets > 0 {
+                format!("{total_assets} assets")
+            } else {
+                String::new()
+            },
+            metric_label: "Tracked assets".to_string(),
+            metric_value: total_assets,
+            secondary_value: open_maint,
+        },
+    );
+
+    // 14. Helpdesk & Support
+    let open_tickets: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM hd_tickets WHERE status IN ('open', 'in_progress', 'waiting')",
+        [],
+        |r| r.get(0),
+    )?;
+    let urgent_tickets: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM hd_tickets WHERE status IN ('open', 'in_progress', 'waiting') AND priority IN ('urgent', 'high')",
+        [],
+        |r| r.get(0),
+    )?;
+    stats.insert(
+        "helpdesk".to_string(),
+        ModuleLiveStat {
+            badge: if urgent_tickets > 0 {
+                format!("{urgent_tickets} urgent")
+            } else if open_tickets > 0 {
+                format!("{open_tickets} open")
+            } else {
+                String::new()
+            },
+            metric_label: "Open tickets".to_string(),
+            metric_value: open_tickets,
+            secondary_value: urgent_tickets,
+        },
+    );
+
+    // 15. Clinic & Pharmacy
+    let active_visits: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM clinic_visits WHERE status != 'completed'",
+        [],
+        |r| r.get(0),
+    )?;
+    let total_patients: i64 =
+        conn.query_row("SELECT COUNT(*) FROM clinic_patients", [], |r| r.get(0))?;
+    stats.insert(
+        "clinic".to_string(),
+        ModuleLiveStat {
+            badge: if active_visits > 0 {
+                format!("{active_visits} active")
+            } else if total_patients > 0 {
+                format!("{total_patients} pts")
+            } else {
+                String::new()
+            },
+            metric_label: "Active visits".to_string(),
+            metric_value: active_visits,
+            secondary_value: total_patients,
+        },
+    );
+
+    // 16. Auto Garage & Workshop
+    let active_jobs: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM ws_job_cards WHERE status != 'delivered'",
+        [],
+        |r| r.get(0),
+    )?;
+    let ready_jobs: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM ws_job_cards WHERE status = 'ready'",
+        [],
+        |r| r.get(0),
+    )?;
+    stats.insert(
+        "workshop".to_string(),
+        ModuleLiveStat {
+            badge: if ready_jobs > 0 {
+                format!("{ready_jobs} ready")
+            } else if active_jobs > 0 {
+                format!("{active_jobs} in bay")
+            } else {
+                String::new()
+            },
+            metric_label: "Active job cards".to_string(),
+            metric_value: active_jobs,
+            secondary_value: ready_jobs,
+        },
+    );
+
+    // 17. School & Training Academy
+    let active_students: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM edu_students WHERE status = 'active'",
+        [],
+        |r| r.get(0),
+    )?;
+    let active_courses: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM edu_courses WHERE status = 'active'",
+        [],
+        |r| r.get(0),
+    )?;
+    stats.insert(
+        "academy".to_string(),
+        ModuleLiveStat {
+            badge: if active_students > 0 {
+                format!("{active_students} students")
+            } else if active_courses > 0 {
+                format!("{active_courses} courses")
+            } else {
+                String::new()
+            },
+            metric_label: "Active students".to_string(),
+            metric_value: active_students,
+            secondary_value: active_courses,
+        },
+    );
+
+    // 18. Events & Ticketing
+    let active_events: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM ev_events WHERE status IN ('on_sale', 'live')",
+        [],
+        |r| r.get(0),
+    )?;
+    let tickets_sold: i64 = conn.query_row(
+        "SELECT COALESCE(SUM(quantity), 0) FROM ev_tickets",
+        [],
+        |r| r.get(0),
+    )?;
+    stats.insert(
+        "events".to_string(),
+        ModuleLiveStat {
+            badge: if active_events > 0 {
+                format!("{active_events} live")
+            } else if tickets_sold > 0 {
+                format!("{tickets_sold} sold")
+            } else {
+                String::new()
+            },
+            metric_label: "Live events".to_string(),
+            metric_value: active_events,
+            secondary_value: tickets_sold,
+        },
+    );
+
     Ok(stats)
 }
 

@@ -13,7 +13,7 @@ Bizzy compiles into a single, fast binary with an embedded SQLite database (WAL 
 ## Key Features
 
 - **Odoo-Style App Switcher & Context-Aware Workspace** — During first-run setup, pick **only** the business modules you need (nothing extra clutters your workspace). Launch into the full-screen App Switcher (`⊞` menu or `Alt+A`), switch contexts via the top bar dropdown, get a module-specific sidebar inside each app, and install or remove modules anytime from **Bizzy Apps**.
-- **8 Composable Industry Modules** — Pick any combination of industry apps under one workspace (e.g., *Hotel + Restaurant* or *Retail + Wholesale + Courier*):
+- **18 Composable Business & Industry Modules** — Pick any combination of apps under one workspace (e.g., *Projects + HR & Payroll + Sales CRM* or *Hotel + Restaurant + Events*):
   1. **Retail & Till PoS** — Cart with product variants, split Cash/M-Pesa/Bank payments, printable receipts, returns & refunds, and supplier purchase orders with moving-average costing.
   2. **Wholesale & Bulk PoS** — Sell by pack (cartons/bales) or individual units with automatic quantity price breaks, trade customer credit limits, and convertible 14-day quotations.
   3. **Restaurant & Kitchen** — Menu PoS by table or takeaway, Pay Now or Open Tab, forward-only Kitchen Board (`Received → Preparing → Ready → Served`), idempotent tab settlement, and sold-out controls.
@@ -22,6 +22,16 @@ Bizzy compiles into a single, fast binary with an embedded SQLite database (WAL 
   6. **Courier & Logistics** — Parcel dispatch with `BZY-COU-XXXXX` tracking IDs, printable waybills, fleet vehicle assignment, and atomic Pay-on-Delivery (COD) collection.
   7. **Real Estate & Rentals** — Buildings & units, active unit leases with security deposits, rent collection advancing `paid_until`, arrears/OVERDUE tracking, and lease termination.
   8. **Manufacturing & BOM** — Bill of Materials (recipes), warehouses, Manufacturing Orders with staging & QC gates (`Pass / Rework / Scrap`), Quick Log batches, and weighted moving-average batch costing.
+  9. **Project Management** — Client & internal projects, Kanban deliverable board (`Backlog → In Progress → Review → Done`), billable milestones with one-click invoicing & payment collection, time tracking & billing, and project expense attribution.
+  10. **HR & Payroll** — Employee directory, leave approvals, salary advances with automatic recovery, monthly payroll runs with printable payslips, and atomic multi-account ledger disbursement.
+  11. **Sales CRM & Deal Pipeline** — Visual Kanban deal pipeline (`Lead → Qualified → Proposal → Negotiation → Won/Lost`), weighted revenue forecasting, follow-up activities, and one-click deal-to-invoice conversion.
+  12. **Subscriptions & Memberships** — Recurring plans (`Weekly / Monthly / Quarterly / Yearly`), member renewals, grace/overdue tracking, pause/cancel lifecycle, and normalized MRR KPIs.
+  13. **Assets, Fleet & Maintenance** — Fixed asset register with straight-line depreciation & net book value, custodian checkouts/returns, preventive service schedules, and repair cost booking.
+  14. **Helpdesk & Support Tickets** — Customer issue & warranty ticket inbox, SLA priority timers (`Urgent / High / Medium / Low`), internal notes/replies, and billable repair collection.
+  15. **Clinic & Pharmacy** — Patient registry with allergies & insurance, clinical visits, batch/expiry-guarded pharmacy dispensing, and co-pay/insurance billing.
+  16. **Auto Garage & Workshop** — Vehicle & plate registry, bay job cards (`Checked In → Diagnosing → In Bay → Ready → Delivered`), inventory parts deduction + mechanic labor billing, and vehicle service history.
+  17. **School & Training Academy** — Courses & cohorts, student enrollment with discounts, termly tuition installments with balances, and class session attendance registers.
+  18. **Events & Venue Ticketing** — Tiered tickets with capacity enforcement, unique `BZY-EVT-XXXXXX` printable passes, duplicate-safe gate check-in validator, vendor expenses, and live per-event P&L.
 - **Cash, M-Pesa & Bank Money Engine** — Live balances derived straight from the ledger (cannot drift), split payments with M-Pesa confirmation codes, and **Move Money** inter-account transfers with overdraft protection and optional transaction fee booking.
 - **Dashboard & Financial Overview** — Real-time KPIs with period-over-period comparisons, per-module filtering, interactive Revenue vs. Expenses & Net Cash Flow charts, expense category breakdowns, invoice pipeline tracking, and actionable alerts.
 - **Financial Statements & P&L** — Printable Profit & Loss statements, tax collected vs. tax-deductible expense summaries, monthly cash flow tables, and formula-safe CSV ledger exports.

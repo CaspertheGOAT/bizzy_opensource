@@ -2883,6 +2883,16 @@
     draw();
   }
 
+  const EXTERNAL_RENDERERS = {};
+
+  function registerModule(meta, defaultTab, renderFn) {
+    if (!CATALOG.some((m) => m.id === meta.id)) {
+      CATALOG.push(meta);
+    }
+    modState.tab[meta.id] = defaultTab || meta.subNav?.[0]?.id || '';
+    EXTERNAL_RENDERERS[meta.id] = renderFn;
+  }
+
   async function renderModuleRoute(moduleId, root, ctx) {
     // Guard: if module is not installed, guide user to Apps Store instead of rendering disabled module
     const installed = ctx.state.settings.enabled_modules || [];
@@ -2901,6 +2911,10 @@
 
     root.innerHTML = '<div class="empty-state"><p>Loading module...</p></div>';
     try {
+      if (EXTERNAL_RENDERERS[moduleId]) {
+        await EXTERNAL_RENDERERS[moduleId](root, ctx);
+        return;
+      }
       switch (moduleId) {
         case 'retail': await renderRetail(root, ctx); break;
         case 'wholesale': await renderWholesale(root, ctx); break;
@@ -2926,5 +2940,9 @@
     openMoveMoneyModal,
     renderModuleRoute,
     renderAppsStore,
+    registerModule,
+    mountPaymentPicker,
+    readPaymentPicker,
+    openReceiptModal,
   };
 })();

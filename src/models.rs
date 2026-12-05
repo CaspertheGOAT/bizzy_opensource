@@ -11,6 +11,16 @@ pub const ALL_MODULE_IDS: &[&str] = &[
     "courier",
     "real_estate",
     "manufacturing",
+    "projects",
+    "hr_payroll",
+    "crm_pipeline",
+    "subscriptions",
+    "assets",
+    "helpdesk",
+    "clinic",
+    "workshop",
+    "academy",
+    "events",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -10,6 +10,8 @@ const INDEX_HTML: &str = include_str!("../web/index.html");
 const STYLES_CSS: &str = include_str!("../web/styles.css");
 const APP_JS: &str = include_str!("../web/app.js");
 const MODULES_JS: &str = include_str!("../web/modules.js");
+const MODULES_BUSINESS_JS: &str = include_str!("../web/modules_business.js");
+const MODULES_VERTICALS_JS: &str = include_str!("../web/modules_verticals.js");
 const SIMULATOR_JS: &str = include_str!("../web/simulator.js");
 const LOGO_PNG: &[u8] = include_bytes!("../web/logo.png");
 
@@ -19,6 +21,8 @@ pub fn router() -> Router<AppState> {
         .route("/assets/styles.css", get(serve_css))
         .route("/assets/app.js", get(serve_js))
         .route("/assets/modules.js", get(serve_modules_js))
+        .route("/assets/modules_business.js", get(serve_modules_business_js))
+        .route("/assets/modules_verticals.js", get(serve_modules_verticals_js))
         .route("/assets/simulator.js", get(serve_simulator_js))
         .route("/assets/logo.png", get(serve_logo))
         .route("/favicon.png", get(serve_logo))
@@ -125,6 +129,26 @@ async fn serve_modules_js(State(state): State<AppState>) -> Response {
         &state,
         "modules.js",
         MODULES_JS,
+        "application/javascript; charset=utf-8",
+        "no-cache",
+    )
+}
+
+async fn serve_modules_business_js(State(state): State<AppState>) -> Response {
+    serve_text_asset(
+        &state,
+        "modules_business.js",
+        MODULES_BUSINESS_JS,
+        "application/javascript; charset=utf-8",
+        "no-cache",
+    )
+}
+
+async fn serve_modules_verticals_js(State(state): State<AppState>) -> Response {
+    serve_text_asset(
+        &state,
+        "modules_verticals.js",
+        MODULES_VERTICALS_JS,
         "application/javascript; charset=utf-8",
         "no-cache",
     )

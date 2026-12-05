@@ -522,6 +522,565 @@ const MIGRATIONS: &[Migration] = &[
         ALTER TABLE settings ADD COLUMN logo_data_url TEXT NOT NULL DEFAULT '';
     "#,
     },
+    Migration {
+        version: 5,
+        name: "extended_business_and_vertical_modules",
+        sql: r#"
+        -- 9. Project Management (projects)
+        CREATE TABLE IF NOT EXISTS pm_projects (
+            id TEXT PRIMARY KEY,
+            code TEXT NOT NULL UNIQUE,
+            name TEXT NOT NULL,
+            client_contact_id TEXT REFERENCES contacts(id) ON DELETE SET NULL,
+            client_name TEXT NOT NULL DEFAULT 'Internal',
+            manager_name TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('planning', 'active', 'on_hold', 'completed', 'cancelled')),
+            billing_type TEXT NOT NULL DEFAULT 'fixed' CHECK (billing_type IN ('fixed', 'hourly', 'retainer')),
+            budget_cents INTEGER NOT NULL DEFAULT 0,
+            hourly_rate_cents INTEGER NOT NULL DEFAULT 0,
+            start_date TEXT NOT NULL,
+            due_date TEXT,
+            notes TEXT NOT NULL DEFAULT '',
+            created_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_pm_projects_status ON pm_projects(status);
+
+        CREATE TABLE IF NOT EXISTS pm_milestones (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL REFERENCES pm_projects(id) ON DELETE CASCADE,
+            title TEXT NOT NULL,
+            due_date TEXT,
+            amount_cents INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'in_progress', 'completed', 'billed')),
+            paid_cents INTEGER NOT NULL DEFAULT 0,
+            invoice_id TEXT REFERENCES invoices(id) ON DELETE SET NULL,
+            notes TEXT NOT NULL DEFAULT '',
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_pm_milestones_project ON pm_milestones(project_id);
+
+        CREATE TABLE IF NOT EXISTS pm_tasks (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL REFERENCES pm_projects(id) ON DELETE CASCADE,
+            milestone_id TEXT REFERENCES pm_milestones(id) ON DELETE SET NULL,
+            title TEXT NOT NULL,
+            assignee_name TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'backlog' CHECK (status IN ('backlog', 'in_progress', 'review', 'done')),
+            priority TEXT NOT NULL DEFAULT 'medium' CHECK (priority IN ('low', 'medium', 'high')),
+            due_date TEXT,
+            estimated_hours REAL NOT NULL DEFAULT 0.0,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_pm_tasks_project_status ON pm_tasks(project_id, status);
+
+        CREATE TABLE IF NOT EXISTS pm_time_logs (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL REFERENCES pm_projects(id) ON DELETE CASCADE,
+            task_id TEXT REFERENCES pm_tasks(id) ON DELETE SET NULL,
+            member_name TEXT NOT NULL,
+            log_date TEXT NOT NULL,
+            hours REAL NOT NULL CHECK (hours > 0),
+            billable INTEGER NOT NULL DEFAULT 1,
+            hourly_rate_cents INTEGER NOT NULL DEFAULT 0,
+            billed INTEGER NOT NULL DEFAULT 0,
+            description TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_pm_time_logs_project ON pm_time_logs(project_id);
+
+        CREATE TABLE IF NOT EXISTS pm_expenses (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL REFERENCES pm_projects(id) ON DELETE CASCADE,
+            category TEXT NOT NULL DEFAULT 'Project Expense',
+            description TEXT NOT NULL,
+            amount_cents INTEGER NOT NULL CHECK (amount_cents > 0),
+            expense_date TEXT NOT NULL,
+            account TEXT NOT NULL DEFAULT 'Bank',
+            reference TEXT NOT NULL DEFAULT '',
+            created_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_pm_expenses_project ON pm_expenses(project_id);
+
+        -- 10. HR & Payroll (hr_payroll)
+        CREATE TABLE IF NOT EXISTS hr_employees (
+            id TEXT PRIMARY KEY,
+            emp_code TEXT NOT NULL UNIQUE,
+            full_name TEXT NOT NULL,
+            role_title TEXT NOT NULL DEFAULT 'Staff',
+            department TEXT NOT NULL DEFAULT 'Operations',
+            email TEXT NOT NULL DEFAULT '',
+            phone TEXT NOT NULL DEFAULT '',
+            employment_type TEXT NOT NULL DEFAULT 'full_time' CHECK (employment_type IN ('full_time', 'part_time', 'contractor')),
+            base_salary_cents INTEGER NOT NULL DEFAULT 0,
+            allowances_cents INTEGER NOT NULL DEFAULT 0,
+            tax_deduction_cents INTEGER NOT NULL DEFAULT 0,
+            other_deduction_cents INTEGER NOT NULL DEFAULT 0,
+            payout_account TEXT NOT NULL DEFAULT 'Bank' CHECK (payout_account IN ('Cash', 'Mpesa', 'Bank')),
+            payout_details TEXT NOT NULL DEFAULT '',
+            hire_date TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'on_leave', 'terminated')),
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS hr_leave_requests (
+            id TEXT PRIMARY KEY,
+            employee_id TEXT NOT NULL REFERENCES hr_employees(id) ON DELETE CASCADE,
+            employee_name TEXT NOT NULL,
+            leave_type TEXT NOT NULL DEFAULT 'annual' CHECK (leave_type IN ('annual', 'sick', 'unpaid', 'maternity', 'other')),
+            start_date TEXT NOT NULL,
+            end_date TEXT NOT NULL,
+            days INTEGER NOT NULL DEFAULT 1,
+            status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected')),
+            reason TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS hr_advances (
+            id TEXT PRIMARY KEY,
+            employee_id TEXT NOT NULL REFERENCES hr_employees(id) ON DELETE CASCADE,
+            employee_name TEXT NOT NULL,
+            amount_cents INTEGER NOT NULL CHECK (amount_cents > 0),
+            repaid_cents INTEGER NOT NULL DEFAULT 0,
+            account TEXT NOT NULL DEFAULT 'Mpesa',
+            advance_date TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'repaid')),
+            notes TEXT NOT NULL DEFAULT '',
+            created_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS hr_payroll_runs (
+            id TEXT PRIMARY KEY,
+            run_code TEXT NOT NULL UNIQUE,
+            pay_period TEXT NOT NULL,
+            pay_date TEXT NOT NULL,
+            total_gross_cents INTEGER NOT NULL DEFAULT 0,
+            total_deductions_cents INTEGER NOT NULL DEFAULT 0,
+            total_advances_cents INTEGER NOT NULL DEFAULT 0,
+            total_net_cents INTEGER NOT NULL DEFAULT 0,
+            employee_count INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'draft' CHECK (status IN ('draft', 'paid')),
+            notes TEXT NOT NULL DEFAULT '',
+            created_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+            created_at TEXT NOT NULL,
+            paid_at TEXT
+        );
+
+        CREATE TABLE IF NOT EXISTS hr_payslips (
+            id TEXT PRIMARY KEY,
+            run_id TEXT NOT NULL REFERENCES hr_payroll_runs(id) ON DELETE CASCADE,
+            employee_id TEXT NOT NULL REFERENCES hr_employees(id) ON DELETE CASCADE,
+            employee_name TEXT NOT NULL,
+            role_title TEXT NOT NULL DEFAULT '',
+            department TEXT NOT NULL DEFAULT '',
+            base_salary_cents INTEGER NOT NULL DEFAULT 0,
+            allowances_cents INTEGER NOT NULL DEFAULT 0,
+            gross_cents INTEGER NOT NULL DEFAULT 0,
+            tax_deduction_cents INTEGER NOT NULL DEFAULT 0,
+            other_deduction_cents INTEGER NOT NULL DEFAULT 0,
+            advance_deduction_cents INTEGER NOT NULL DEFAULT 0,
+            net_pay_cents INTEGER NOT NULL DEFAULT 0,
+            payout_account TEXT NOT NULL DEFAULT 'Bank',
+            payout_details TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_hr_payslips_run ON hr_payslips(run_id);
+
+        -- 11. Sales CRM & Deal Pipeline (crm_pipeline)
+        CREATE TABLE IF NOT EXISTS crm_deals (
+            id TEXT PRIMARY KEY,
+            deal_code TEXT NOT NULL UNIQUE,
+            title TEXT NOT NULL,
+            contact_id TEXT REFERENCES contacts(id) ON DELETE SET NULL,
+            contact_name TEXT NOT NULL DEFAULT '',
+            company_name TEXT NOT NULL DEFAULT '',
+            owner_name TEXT NOT NULL DEFAULT '',
+            stage TEXT NOT NULL DEFAULT 'lead' CHECK (stage IN ('lead', 'qualified', 'proposal', 'negotiation', 'won', 'lost')),
+            value_cents INTEGER NOT NULL DEFAULT 0,
+            probability_pct INTEGER NOT NULL DEFAULT 20,
+            expected_close_date TEXT,
+            source TEXT NOT NULL DEFAULT 'Inbound',
+            lost_reason TEXT NOT NULL DEFAULT '',
+            invoice_id TEXT REFERENCES invoices(id) ON DELETE SET NULL,
+            notes TEXT NOT NULL DEFAULT '',
+            created_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_crm_deals_stage ON crm_deals(stage);
+
+        CREATE TABLE IF NOT EXISTS crm_activities (
+            id TEXT PRIMARY KEY,
+            deal_id TEXT NOT NULL REFERENCES crm_deals(id) ON DELETE CASCADE,
+            activity_type TEXT NOT NULL DEFAULT 'call' CHECK (activity_type IN ('call', 'email', 'meeting', 'demo', 'note')),
+            summary TEXT NOT NULL,
+            due_date TEXT,
+            completed INTEGER NOT NULL DEFAULT 0,
+            created_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_crm_activities_deal ON crm_activities(deal_id);
+
+        -- 12. Subscriptions & Memberships (subscriptions)
+        CREATE TABLE IF NOT EXISTS sub_plans (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL UNIQUE,
+            billing_cycle TEXT NOT NULL DEFAULT 'monthly' CHECK (billing_cycle IN ('weekly', 'monthly', 'quarterly', 'yearly')),
+            price_cents INTEGER NOT NULL DEFAULT 0,
+            grace_days INTEGER NOT NULL DEFAULT 5,
+            description TEXT NOT NULL DEFAULT '',
+            active INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS sub_members (
+            id TEXT PRIMARY KEY,
+            member_code TEXT NOT NULL UNIQUE,
+            plan_id TEXT NOT NULL REFERENCES sub_plans(id) ON DELETE RESTRICT,
+            plan_name TEXT NOT NULL,
+            billing_cycle TEXT NOT NULL,
+            price_cents INTEGER NOT NULL DEFAULT 0,
+            contact_id TEXT REFERENCES contacts(id) ON DELETE SET NULL,
+            member_name TEXT NOT NULL,
+            phone TEXT NOT NULL DEFAULT '',
+            email TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'paused', 'cancelled')),
+            start_date TEXT NOT NULL,
+            next_billing_date TEXT NOT NULL,
+            last_paid_date TEXT,
+            total_paid_cents INTEGER NOT NULL DEFAULT 0,
+            notes TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_sub_members_status ON sub_members(status, next_billing_date);
+
+        CREATE TABLE IF NOT EXISTS sub_payments (
+            id TEXT PRIMARY KEY,
+            member_id TEXT NOT NULL REFERENCES sub_members(id) ON DELETE CASCADE,
+            member_name TEXT NOT NULL,
+            plan_name TEXT NOT NULL,
+            amount_cents INTEGER NOT NULL DEFAULT 0,
+            periods_paid INTEGER NOT NULL DEFAULT 1,
+            payment_summary TEXT NOT NULL DEFAULT 'M-Pesa',
+            payments_json TEXT NOT NULL DEFAULT '[]',
+            paid_date TEXT NOT NULL,
+            new_next_billing_date TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+
+        -- 13. Assets, Fleet & Maintenance (assets)
+        CREATE TABLE IF NOT EXISTS fixed_assets (
+            id TEXT PRIMARY KEY,
+            asset_tag TEXT NOT NULL UNIQUE,
+            name TEXT NOT NULL,
+            category TEXT NOT NULL DEFAULT 'Equipment',
+            serial_number TEXT NOT NULL DEFAULT '',
+            purchase_date TEXT NOT NULL,
+            purchase_cost_cents INTEGER NOT NULL DEFAULT 0,
+            salvage_value_cents INTEGER NOT NULL DEFAULT 0,
+            useful_life_years INTEGER NOT NULL DEFAULT 5,
+            custodian_name TEXT NOT NULL DEFAULT '',
+            location TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'in_maintenance', 'retired', 'disposed')),
+            next_service_date TEXT,
+            notes TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS asset_maintenance (
+            id TEXT PRIMARY KEY,
+            asset_id TEXT NOT NULL REFERENCES fixed_assets(id) ON DELETE CASCADE,
+            asset_tag TEXT NOT NULL,
+            asset_name TEXT NOT NULL,
+            work_type TEXT NOT NULL DEFAULT 'preventive' CHECK (work_type IN ('preventive', 'repair', 'inspection')),
+            description TEXT NOT NULL,
+            vendor_name TEXT NOT NULL DEFAULT '',
+            scheduled_date TEXT NOT NULL,
+            completed_date TEXT,
+            cost_cents INTEGER NOT NULL DEFAULT 0,
+            account TEXT NOT NULL DEFAULT 'Bank',
+            status TEXT NOT NULL DEFAULT 'scheduled' CHECK (status IN ('scheduled', 'in_progress', 'completed')),
+            notes TEXT NOT NULL DEFAULT '',
+            created_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS asset_checkouts (
+            id TEXT PRIMARY KEY,
+            asset_id TEXT NOT NULL REFERENCES fixed_assets(id) ON DELETE CASCADE,
+            asset_tag TEXT NOT NULL,
+            asset_name TEXT NOT NULL,
+            custodian_name TEXT NOT NULL,
+            checked_out_at TEXT NOT NULL,
+            expected_return_date TEXT,
+            returned_at TEXT,
+            condition_notes TEXT NOT NULL DEFAULT ''
+        );
+
+        -- 14. Helpdesk & Support Tickets (helpdesk)
+        CREATE TABLE IF NOT EXISTS hd_tickets (
+            id TEXT PRIMARY KEY,
+            ticket_code TEXT NOT NULL UNIQUE,
+            subject TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            contact_id TEXT REFERENCES contacts(id) ON DELETE SET NULL,
+            customer_name TEXT NOT NULL,
+            customer_phone TEXT NOT NULL DEFAULT '',
+            customer_email TEXT NOT NULL DEFAULT '',
+            category TEXT NOT NULL DEFAULT 'General Support',
+            priority TEXT NOT NULL DEFAULT 'medium' CHECK (priority IN ('low', 'medium', 'high', 'urgent')),
+            status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'in_progress', 'waiting', 'resolved', 'closed')),
+            assignee_name TEXT NOT NULL DEFAULT '',
+            sla_due_at TEXT,
+            billable_cents INTEGER NOT NULL DEFAULT 0,
+            amount_paid_cents INTEGER NOT NULL DEFAULT 0,
+            payment_status TEXT NOT NULL DEFAULT 'none' CHECK (payment_status IN ('none', 'unpaid', 'paid')),
+            resolved_at TEXT,
+            created_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_hd_tickets_status ON hd_tickets(status, priority);
+
+        CREATE TABLE IF NOT EXISTS hd_comments (
+            id TEXT PRIMARY KEY,
+            ticket_id TEXT NOT NULL REFERENCES hd_tickets(id) ON DELETE CASCADE,
+            author_name TEXT NOT NULL,
+            is_internal INTEGER NOT NULL DEFAULT 0,
+            body TEXT NOT NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_hd_comments_ticket ON hd_comments(ticket_id);
+
+        -- 15. Clinic & Pharmacy (clinic)
+        CREATE TABLE IF NOT EXISTS clinic_patients (
+            id TEXT PRIMARY KEY,
+            patient_code TEXT NOT NULL UNIQUE,
+            full_name TEXT NOT NULL,
+            phone TEXT NOT NULL DEFAULT '',
+            email TEXT NOT NULL DEFAULT '',
+            date_of_birth TEXT NOT NULL DEFAULT '',
+            gender TEXT NOT NULL DEFAULT '',
+            blood_group TEXT NOT NULL DEFAULT '',
+            allergies TEXT NOT NULL DEFAULT '',
+            insurance_provider TEXT NOT NULL DEFAULT '',
+            insurance_number TEXT NOT NULL DEFAULT '',
+            notes TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS pharmacy_batches (
+            id TEXT PRIMARY KEY,
+            product_id TEXT REFERENCES products(id) ON DELETE SET NULL,
+            product_name TEXT NOT NULL,
+            batch_no TEXT NOT NULL,
+            expiry_date TEXT NOT NULL,
+            qty_remaining INTEGER NOT NULL DEFAULT 0 CHECK (qty_remaining >= 0),
+            unit_cost_cents INTEGER NOT NULL DEFAULT 0,
+            unit_price_cents INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            UNIQUE(product_name, batch_no)
+        );
+        CREATE INDEX IF NOT EXISTS idx_pharmacy_batches_expiry ON pharmacy_batches(expiry_date);
+
+        CREATE TABLE IF NOT EXISTS clinic_visits (
+            id TEXT PRIMARY KEY,
+            visit_code TEXT NOT NULL UNIQUE,
+            patient_id TEXT NOT NULL REFERENCES clinic_patients(id) ON DELETE RESTRICT,
+            patient_name TEXT NOT NULL,
+            doctor_name TEXT NOT NULL DEFAULT '',
+            visit_date TEXT NOT NULL,
+            chief_complaint TEXT NOT NULL DEFAULT '',
+            diagnosis TEXT NOT NULL DEFAULT '',
+            prescription_notes TEXT NOT NULL DEFAULT '',
+            consultation_fee_cents INTEGER NOT NULL DEFAULT 0,
+            pharmacy_total_cents INTEGER NOT NULL DEFAULT 0,
+            total_cents INTEGER NOT NULL DEFAULT 0,
+            insurance_covered_cents INTEGER NOT NULL DEFAULT 0,
+            amount_paid_cents INTEGER NOT NULL DEFAULT 0,
+            payment_status TEXT NOT NULL DEFAULT 'unpaid' CHECK (payment_status IN ('unpaid', 'partial', 'paid')),
+            payments_json TEXT NOT NULL DEFAULT '[]',
+            status TEXT NOT NULL DEFAULT 'waiting' CHECK (status IN ('waiting', 'in_consultation', 'dispensing', 'completed')),
+            items_json TEXT NOT NULL DEFAULT '[]',
+            created_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_clinic_visits_status ON clinic_visits(status, visit_date);
+
+        -- 16. Auto Garage & Workshop (workshop)
+        CREATE TABLE IF NOT EXISTS ws_vehicles (
+            id TEXT PRIMARY KEY,
+            plate_number TEXT NOT NULL UNIQUE COLLATE NOCASE,
+            make TEXT NOT NULL,
+            model TEXT NOT NULL,
+            year INTEGER NOT NULL DEFAULT 2020,
+            color TEXT NOT NULL DEFAULT '',
+            vin TEXT NOT NULL DEFAULT '',
+            owner_name TEXT NOT NULL,
+            owner_phone TEXT NOT NULL DEFAULT '',
+            mileage_km INTEGER NOT NULL DEFAULT 0,
+            notes TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS ws_job_cards (
+            id TEXT PRIMARY KEY,
+            job_code TEXT NOT NULL UNIQUE,
+            vehicle_id TEXT NOT NULL REFERENCES ws_vehicles(id) ON DELETE RESTRICT,
+            plate_number TEXT NOT NULL,
+            vehicle_label TEXT NOT NULL,
+            owner_name TEXT NOT NULL,
+            owner_phone TEXT NOT NULL DEFAULT '',
+            mechanic_name TEXT NOT NULL DEFAULT '',
+            complaint TEXT NOT NULL DEFAULT '',
+            diagnosis TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'checked_in' CHECK (status IN ('checked_in', 'diagnosing', 'in_bay', 'ready', 'delivered')),
+            lines_json TEXT NOT NULL DEFAULT '[]',
+            parts_cents INTEGER NOT NULL DEFAULT 0,
+            labor_cents INTEGER NOT NULL DEFAULT 0,
+            total_cents INTEGER NOT NULL DEFAULT 0,
+            amount_paid_cents INTEGER NOT NULL DEFAULT 0,
+            payment_status TEXT NOT NULL DEFAULT 'unpaid' CHECK (payment_status IN ('unpaid', 'partial', 'paid')),
+            payments_json TEXT NOT NULL DEFAULT '[]',
+            mileage_in INTEGER NOT NULL DEFAULT 0,
+            created_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+            created_at TEXT NOT NULL,
+            delivered_at TEXT,
+            updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_ws_jobs_status ON ws_job_cards(status);
+
+        -- 17. School & Training Academy (academy)
+        CREATE TABLE IF NOT EXISTS edu_courses (
+            id TEXT PRIMARY KEY,
+            code TEXT NOT NULL UNIQUE,
+            title TEXT NOT NULL,
+            instructor_name TEXT NOT NULL DEFAULT '',
+            term_label TEXT NOT NULL DEFAULT 'Term 1',
+            fee_cents INTEGER NOT NULL DEFAULT 0,
+            capacity INTEGER NOT NULL DEFAULT 30,
+            schedule_text TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'completed', 'archived')),
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS edu_students (
+            id TEXT PRIMARY KEY,
+            student_code TEXT NOT NULL UNIQUE,
+            full_name TEXT NOT NULL,
+            guardian_name TEXT NOT NULL DEFAULT '',
+            phone TEXT NOT NULL DEFAULT '',
+            email TEXT NOT NULL DEFAULT '',
+            date_of_birth TEXT NOT NULL DEFAULT '',
+            status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'graduated', 'withdrawn')),
+            notes TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS edu_enrollments (
+            id TEXT PRIMARY KEY,
+            course_id TEXT NOT NULL REFERENCES edu_courses(id) ON DELETE RESTRICT,
+            course_title TEXT NOT NULL,
+            term_label TEXT NOT NULL,
+            student_id TEXT NOT NULL REFERENCES edu_students(id) ON DELETE RESTRICT,
+            student_name TEXT NOT NULL,
+            fee_cents INTEGER NOT NULL DEFAULT 0,
+            discount_cents INTEGER NOT NULL DEFAULT 0,
+            paid_cents INTEGER NOT NULL DEFAULT 0,
+            payments_json TEXT NOT NULL DEFAULT '[]',
+            status TEXT NOT NULL DEFAULT 'enrolled' CHECK (status IN ('enrolled', 'completed', 'dropped')),
+            enrolled_date TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            UNIQUE(course_id, student_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_edu_enrollments_course ON edu_enrollments(course_id);
+
+        CREATE TABLE IF NOT EXISTS edu_attendance (
+            id TEXT PRIMARY KEY,
+            course_id TEXT NOT NULL REFERENCES edu_courses(id) ON DELETE CASCADE,
+            course_title TEXT NOT NULL,
+            session_date TEXT NOT NULL,
+            student_id TEXT NOT NULL REFERENCES edu_students(id) ON DELETE CASCADE,
+            student_name TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'present' CHECK (status IN ('present', 'absent', 'late')),
+            notes TEXT NOT NULL DEFAULT '',
+            created_at TEXT NOT NULL,
+            UNIQUE(course_id, session_date, student_id)
+        );
+
+        -- 18. Events & Venue Ticketing (events)
+        CREATE TABLE IF NOT EXISTS ev_events (
+            id TEXT PRIMARY KEY,
+            event_code TEXT NOT NULL UNIQUE,
+            title TEXT NOT NULL,
+            venue TEXT NOT NULL DEFAULT '',
+            event_date TEXT NOT NULL,
+            start_time TEXT NOT NULL DEFAULT '18:00',
+            capacity INTEGER NOT NULL DEFAULT 100,
+            status TEXT NOT NULL DEFAULT 'on_sale' CHECK (status IN ('draft', 'on_sale', 'live', 'completed', 'cancelled')),
+            description TEXT NOT NULL DEFAULT '',
+            created_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS ev_tiers (
+            id TEXT PRIMARY KEY,
+            event_id TEXT NOT NULL REFERENCES ev_events(id) ON DELETE CASCADE,
+            name TEXT NOT NULL,
+            price_cents INTEGER NOT NULL DEFAULT 0,
+            capacity INTEGER NOT NULL DEFAULT 50,
+            sold_count INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL,
+            UNIQUE(event_id, name)
+        );
+
+        CREATE TABLE IF NOT EXISTS ev_tickets (
+            id TEXT PRIMARY KEY,
+            ticket_code TEXT NOT NULL UNIQUE,
+            event_id TEXT NOT NULL REFERENCES ev_events(id) ON DELETE CASCADE,
+            event_title TEXT NOT NULL,
+            tier_id TEXT NOT NULL REFERENCES ev_tiers(id) ON DELETE RESTRICT,
+            tier_name TEXT NOT NULL,
+            attendee_name TEXT NOT NULL,
+            attendee_phone TEXT NOT NULL DEFAULT '',
+            attendee_email TEXT NOT NULL DEFAULT '',
+            quantity INTEGER NOT NULL DEFAULT 1 CHECK (quantity >= 1),
+            total_cents INTEGER NOT NULL DEFAULT 0,
+            payment_summary TEXT NOT NULL DEFAULT 'M-Pesa',
+            payments_json TEXT NOT NULL DEFAULT '[]',
+            checked_in INTEGER NOT NULL DEFAULT 0,
+            checked_in_at TEXT,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_ev_tickets_event ON ev_tickets(event_id);
+
+        CREATE TABLE IF NOT EXISTS ev_expenses (
+            id TEXT PRIMARY KEY,
+            event_id TEXT NOT NULL REFERENCES ev_events(id) ON DELETE CASCADE,
+            category TEXT NOT NULL DEFAULT 'Event Vendor',
+            vendor_name TEXT NOT NULL DEFAULT '',
+            description TEXT NOT NULL,
+            amount_cents INTEGER NOT NULL CHECK (amount_cents > 0),
+            account TEXT NOT NULL DEFAULT 'Bank',
+            expense_date TEXT NOT NULL,
+            created_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_ev_expenses_event ON ev_expenses(event_id);
+    "#,
+    },
 ];
 
 pub fn run(conn: &mut Connection) -> rusqlite::Result<()> {

@@ -359,10 +359,10 @@ async fn all_eight_industry_modules_and_money_accounts_work_end_to_end() {
         8
     );
 
-    // 1. Verify module catalog lists all 8 modules enabled
+    // 1. Verify module catalog lists all 18 modules (with the 8 selected enabled)
     let (status, mods) = send_json(&app, Method::GET, "/api/modules", Some(&token), None).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(mods.as_array().unwrap().len(), 8);
+    assert_eq!(mods.as_array().unwrap().len(), 18);
 
     // 2. Retail PoS split payment (Cash + M-Pesa) + atomic stock deduction + return guard
     let (status, prod) = send_json(
@@ -1213,4 +1213,439 @@ async fn financial_simulator_snapshot_branching_and_evaluation_end_to_end() {
     )
     .unwrap();
     assert!(sim_js.contains("BizzySimulator"));
+}
+
+#[tokio::test]
+async fn all_ten_new_business_and_vertical_modules_work_end_to_end() {
+    let app = test_app();
+
+    let new_mods = json!([
+        "projects",
+        "hr_payroll",
+        "crm_pipeline",
+        "subscriptions",
+        "assets",
+        "helpdesk",
+        "clinic",
+        "workshop",
+        "academy",
+        "events"
+    ]);
+    let (status, setup) = send_json(
+        &app,
+        Method::POST,
+        "/api/auth/setup",
+        None,
+        Some(json!({
+            "company_name": "Horizon Enterprise Hub",
+            "currency_code": "KES",
+            "currency_symbol": "Ksh ",
+            "primary_module": "projects",
+            "enabled_modules": new_mods,
+            "full_name": "Alex Founder",
+            "email": "alex@horizon.example",
+            "password": "password1234",
+            "load_demo_data": true
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let token = setup["token"].as_str().unwrap().to_string();
+    assert_eq!(setup["settings"]["primary_module"], "projects");
+    assert_eq!(setup["settings"]["enabled_modules"].as_array().unwrap().len(), 10);
+
+    // 1. Project Management: create project, milestone, task, time log, bill time, invoice milestone, expense
+    let (status, pm_ov) = send_json(&app, Method::GET, "/api/modules/projects/overview", Some(&token), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(pm_ov["projects"].as_array().unwrap().len() >= 2);
+
+    let (status, prj) = send_json(
+        &app,
+        Method::POST,
+        "/api/modules/projects/projects",
+        Some(&token),
+        Some(json!({
+            "name": "Warehouse Automation",
+            "client_name": "Kibo Foods",
+            "billing_type": "hourly",
+            "budget_cents": 2500000,
+            "hourly_rate_cents": 500000
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let prj_id = prj["id"].as_str().unwrap();
+
+    let (status, ms) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/modules/projects/projects/{prj_id}/milestones"),
+        Some(&token),
+        Some(json!({ "title": "Kickoff Architecture", "amount_cents": 800000 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let ms_id = ms["id"].as_str().unwrap();
+
+    let (status, inv) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/modules/projects/milestones/{ms_id}/invoice"),
+        Some(&token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert!(inv["invoice_number"].as_str().unwrap().starts_with("INV-"));
+
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/modules/projects/projects/{prj_id}/time-logs"),
+        Some(&token),
+        Some(json!({ "hours": 3.0, "billable": true, "description": "API design" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (status, billed) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/modules/projects/projects/{prj_id}/bill-time"),
+        Some(&token),
+        Some(json!({ "payments": [{ "account": "Bank", "amount_cents": 1500000 }] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(billed["total_cents"], 1500000);
+
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/modules/projects/projects/{prj_id}/expenses"),
+        Some(&token),
+        Some(json!({ "description": "Hardware sensor kit", "amount_cents": 120000, "account": "Bank" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    // 2. HR & Payroll: generate payroll run & disburse (recovering seeded advance)
+    let (status, run) = send_json(
+        &app,
+        Method::POST,
+        "/api/modules/hr_payroll/payroll-runs",
+        Some(&token),
+        Some(json!({ "pay_period": "2026-12", "deduct_advances": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let run_id = run["id"].as_str().unwrap();
+    assert!(run["employee_count"].as_i64().unwrap() >= 3);
+
+    let (status, paid_run) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/modules/hr_payroll/payroll-runs/{run_id}/pay"),
+        Some(&token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(paid_run["paid"], true);
+
+    // 3. Sales CRM: create deal, advance stage, convert to invoice
+    let (status, deal) = send_json(
+        &app,
+        Method::POST,
+        "/api/modules/crm_pipeline/deals",
+        Some(&token),
+        Some(json!({
+            "title": "Enterprise Cloud License",
+            "company_name": "Nairobi Fintech",
+            "value_cents": 3200000,
+            "stage": "proposal"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let deal_id = deal["id"].as_str().unwrap();
+    let (status, deal_inv) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/modules/crm_pipeline/deals/{deal_id}/convert-invoice"),
+        Some(&token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert!(deal_inv["invoice_id"].as_str().is_some());
+
+    // 4. Subscriptions: create plan, enroll member, renew
+    let (status, plan) = send_json(
+        &app,
+        Method::POST,
+        "/api/modules/subscriptions/plans",
+        Some(&token),
+        Some(json!({ "name": "VIP Gym Monthly", "billing_cycle": "monthly", "price_cents": 450000 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let plan_id = plan["id"].as_str().unwrap();
+    let (status, mem) = send_json(
+        &app,
+        Method::POST,
+        "/api/modules/subscriptions/members",
+        Some(&token),
+        Some(json!({
+            "plan_id": plan_id,
+            "member_name": "Kevin Njoroge",
+            "payments": [{ "account": "Mpesa", "amount_cents": 450000, "mpesa_code": "SUB123" }]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let mem_id = mem["id"].as_str().unwrap();
+    let (status, renewed) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/modules/subscriptions/members/{mem_id}/renew"),
+        Some(&token),
+        Some(json!({ "periods": 2, "payments": [{ "account": "Cash", "amount_cents": 900000 }] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(renewed["renewed"], true);
+
+    // 5. Assets & Maintenance: create asset, checkout, maintenance complete & book cost
+    let (status, asset) = send_json(
+        &app,
+        Method::POST,
+        "/api/modules/assets/assets",
+        Some(&token),
+        Some(json!({ "name": "Industrial Printer", "purchase_cost_cents": 9500000, "useful_life_years": 5 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let asset_id = asset["id"].as_str().unwrap();
+    let (status, mnt) = send_json(
+        &app,
+        Method::POST,
+        "/api/modules/assets/maintenance",
+        Some(&token),
+        Some(json!({ "asset_id": asset_id, "work_type": "repair", "description": "Replace printhead", "cost_cents": 450000 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let mnt_id = mnt["id"].as_str().unwrap();
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/modules/assets/maintenance/{mnt_id}/complete"),
+        Some(&token),
+        Some(json!({ "cost_cents": 480000, "account": "Bank" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    // 6. Helpdesk: create ticket, comment, charge support fee
+    let (status, tkt) = send_json(
+        &app,
+        Method::POST,
+        "/api/modules/helpdesk/tickets",
+        Some(&token),
+        Some(json!({ "subject": "Router replacement", "customer_name": "Metro Cafe", "priority": "urgent", "billable_cents": 250000 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let tkt_id = tkt["id"].as_str().unwrap();
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/modules/helpdesk/tickets/{tkt_id}/comments"),
+        Some(&token),
+        Some(json!({ "body": "Swapped router unit", "is_internal": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, chg) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/modules/helpdesk/tickets/{tkt_id}/charge"),
+        Some(&token),
+        Some(json!({ "payments": [{ "account": "Mpesa", "amount_cents": 250000 }] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(chg["payment_status"], "paid");
+
+    // 7. Clinic & Pharmacy: expired batch guard + valid dispense + insurance co-pay settlement
+    let (status, cl_ov) = send_json(&app, Method::GET, "/api/modules/clinic/overview", Some(&token), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let visit_id = cl_ov["visits"][0]["id"].as_str().unwrap().to_string();
+    let valid_batch_id = cl_ov["batches"][0]["id"].as_str().unwrap().to_string();
+
+    let (status, exp_batch) = send_json(
+        &app,
+        Method::POST,
+        "/api/modules/clinic/batches",
+        Some(&token),
+        Some(json!({
+            "product_name": "Old Antibiotic",
+            "batch_no": "EXP-2020",
+            "expiry_date": "2020-01-01",
+            "qty_remaining": 10,
+            "unit_price_cents": 10000
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/modules/clinic/visits/{visit_id}/dispense"),
+        Some(&token),
+        Some(json!({ "batch_id": exp_batch["id"].as_str().unwrap(), "quantity": 1 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/modules/clinic/visits/{visit_id}/dispense"),
+        Some(&token),
+        Some(json!({ "batch_id": valid_batch_id, "quantity": 2 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, paid_v) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/modules/clinic/visits/{visit_id}/pay"),
+        Some(&token),
+        Some(json!({
+            "insurance_covered_cents": 200000,
+            "payments": [{ "account": "Cash", "amount_cents": 120000 }],
+            "mark_completed": true
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(paid_v["status"], "completed");
+
+    // 8. Auto Garage & Workshop: add labor line and pay & deliver job card
+    let (status, ws_ov) = send_json(&app, Method::GET, "/api/modules/workshop/overview", Some(&token), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let job_id = ws_ov["jobs"][0]["id"].as_str().unwrap().to_string();
+    let (status, updated_job) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/modules/workshop/jobs/{job_id}/lines"),
+        Some(&token),
+        Some(json!({ "kind": "labor", "description": "Wheel Balancing", "quantity": 1.0, "unit_price_cents": 120000 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let job_total = updated_job["total_cents"].as_i64().unwrap();
+    let (status, paid_job) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/modules/workshop/jobs/{job_id}/pay"),
+        Some(&token),
+        Some(json!({ "payments": [{ "account": "Bank", "amount_cents": job_total }], "mark_delivered": true })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(paid_job["status"], "delivered");
+
+    // 9. School & Training Academy: fee installment + attendance register
+    let (status, edu_ov) = send_json(&app, Method::GET, "/api/modules/academy/overview", Some(&token), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let enr_id = edu_ov["enrollments"][0]["id"].as_str().unwrap().to_string();
+    let course_id = edu_ov["courses"][0]["id"].as_str().unwrap().to_string();
+    let student_id = edu_ov["students"][0]["id"].as_str().unwrap().to_string();
+    let (status, fee_res) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/modules/academy/enrollments/{enr_id}/pay-fee"),
+        Some(&token),
+        Some(json!({ "payments": [{ "account": "Mpesa", "amount_cents": 1000000 }] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(fee_res["paid_cents"].as_i64().unwrap() >= 3500000);
+
+    let (status, att_res) = send_json(
+        &app,
+        Method::POST,
+        "/api/modules/academy/attendance",
+        Some(&token),
+        Some(json!({ "course_id": course_id, "records": [{ "student_id": student_id, "status": "present" }] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(att_res["recorded"], 1);
+
+    // 10. Events & Ticketing: sell ticket, check-in once, block duplicate check-in, book vendor expense
+    let (status, ev_ov) = send_json(&app, Method::GET, "/api/modules/events/overview", Some(&token), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let ev_id = ev_ov["events"][0]["id"].as_str().unwrap().to_string();
+    let tier_id = ev_ov["events"][0]["tiers"][0]["id"].as_str().unwrap().to_string();
+    let tier_price = ev_ov["events"][0]["tiers"][0]["price_cents"].as_i64().unwrap();
+
+    let (status, ticket) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/modules/events/events/{ev_id}/sell-tickets"),
+        Some(&token),
+        Some(json!({
+            "tier_id": tier_id,
+            "attendee_name": "Mercy Wambui",
+            "quantity": 2,
+            "payments": [{ "account": "Mpesa", "amount_cents": tier_price * 2 }]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let ticket_code = ticket["ticket_code"].as_str().unwrap().to_string();
+
+    let (status, ci1) = send_json(
+        &app,
+        Method::POST,
+        "/api/modules/events/tickets/check-in",
+        Some(&token),
+        Some(json!({ "ticket_code": ticket_code })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(ci1["checked_in"], true);
+
+    // Duplicate check-in must be rejected
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/modules/events/tickets/check-in",
+        Some(&token),
+        Some(json!({ "ticket_code": ticket_code })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Verify dashboard returns live stats for all 18 modules & new embedded JS bundles serve cleanly
+    let (status, dash) = send_json(&app, Method::GET, "/api/dashboard?period=last_6_months", Some(&token), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let stats = dash["module_stats"].as_object().unwrap();
+    for m in [
+        "projects", "hr_payroll", "crm_pipeline", "subscriptions", "assets",
+        "helpdesk", "clinic", "workshop", "academy", "events",
+    ] {
+        assert!(stats.contains_key(m), "missing dashboard live stats for {m}");
+    }
+
+    for asset_path in ["/assets/modules_business.js", "/assets/modules_verticals.js"] {
+        let req = Request::builder().uri(asset_path).body(Body::empty()).unwrap();
+        let resp = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+    }
 }
