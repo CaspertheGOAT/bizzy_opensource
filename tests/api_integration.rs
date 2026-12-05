@@ -1649,3 +1649,277 @@ async fn all_ten_new_business_and_vertical_modules_work_end_to_end() {
         assert_eq!(resp.status(), StatusCode::OK);
     }
 }
+
+#[tokio::test]
+async fn rich_settings_and_document_studio_templates_work_end_to_end() {
+    let app = test_app();
+
+    // 1. Setup workspace
+    let (status, setup) = send_json(
+        &app,
+        Method::POST,
+        "/api/auth/setup",
+        None,
+        Some(json!({
+            "company_name": "Studio Craft Ltd",
+            "full_name": "Admin User",
+            "email": "studio@bizzy.local",
+            "password": "StrongPassword123!",
+            "currency_code": "KES",
+            "currency_symbol": "Ksh ",
+            "default_tax_rate": 16.0,
+            "primary_module": "retail",
+            "enabled_modules": ["retail", "courier"],
+            "seed_demo": false
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let token = setup["token"].as_str().unwrap().to_string();
+    assert_eq!(setup["settings"]["preferences"]["appearance"]["accent_preset"], "ocean");
+    assert_eq!(setup["settings"]["preferences"]["localization"]["date_format"], "YYYY-MM-DD");
+
+    // 2. Partial deep-merge update via PUT /api/settings/preferences
+    let tiny_png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII=";
+    let (status, updated) = send_json(
+        &app,
+        Method::PUT,
+        "/api/settings/preferences",
+        Some(&token),
+        Some(json!({
+            "identity": {
+                "legal_name": "Studio Craft Holdings Ltd",
+                "signature_data_url": tiny_png,
+                "signature_label": "Managing Director"
+            },
+            "banking": {
+                "bank_name": "Equity Bank",
+                "account_number": "0123456789",
+                "mpesa_paybill": "522522"
+            },
+            "appearance": {
+                "accent_preset": "emerald",
+                "density": "compact",
+                "radius": "rounded",
+                "default_landing": "dashboard"
+            },
+            "localization": {
+                "currency_position": "after",
+                "decimal_places": 0,
+                "date_format": "DD MMM YYYY"
+            },
+            "operations": {
+                "default_payment_account": "Mpesa",
+                "auto_open_receipt": false
+            }
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(updated["preferences"]["appearance"]["accent_preset"], "emerald");
+    assert_eq!(updated["preferences"]["appearance"]["density"], "compact");
+    assert_eq!(updated["preferences"]["banking"]["mpesa_paybill"], "522522");
+    assert_eq!(updated["preferences"]["localization"]["date_format"], "DD MMM YYYY");
+    assert_eq!(updated["preferences"]["operations"]["default_payment_account"], "Mpesa");
+    // Unchanged nested defaults must remain intact
+    assert_eq!(updated["preferences"]["numbering"]["receipt_prefix"], "RCP");
+
+    // Reject SVG in signature_data_url
+    let (status, _) = send_json(
+        &app,
+        Method::PUT,
+        "/api/settings/preferences",
+        Some(&token),
+        Some(json!({
+            "identity": { "signature_data_url": "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=" }
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // 3. Create independent active templates: A4 Invoice AND 80mm PoS Receipt
+    let (status, inv_tpl) = send_json(
+        &app,
+        Method::POST,
+        "/api/documents/templates",
+        Some(&token),
+        Some(json!({
+            "doc_type": "invoice",
+            "name": "Executive A4 Custom",
+            "paper_size": "A4",
+            "width_mm": 210.0,
+            "height_mm": 297.0,
+            "orientation": "portrait",
+            "is_default": true,
+            "layout": {
+                "accentColor": "#059669",
+                "elements": [
+                    { "id": "logo", "type": "logo", "x": 14, "y": 14, "w": 24, "h": 24 },
+                    { "id": "table", "type": "items_table", "x": 14, "y": 82, "w": 182, "h": 92 }
+                ]
+            }
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let inv_tpl_id = inv_tpl["id"].as_str().unwrap().to_string();
+    assert_eq!(inv_tpl["is_default"], true);
+    assert_eq!(inv_tpl["paper_size"], "A4");
+
+    let (status, pos_tpl) = send_json(
+        &app,
+        Method::POST,
+        "/api/documents/templates",
+        Some(&token),
+        Some(json!({
+            "doc_type": "pos_receipt",
+            "name": "Till Slip 80mm",
+            "paper_size": "80mm",
+            "width_mm": 80.0,
+            "height_mm": 205.0,
+            "orientation": "portrait",
+            "is_default": true,
+            "layout": {
+                "fontFamily": "mono",
+                "elements": [
+                    { "id": "company", "type": "company_info", "x": 4, "y": 6, "w": 72, "h": 22 },
+                    { "id": "qr", "type": "qr_code", "x": 28, "y": 160, "w": 24, "h": 24 }
+                ]
+            }
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let pos_tpl_id = pos_tpl["id"].as_str().unwrap().to_string();
+    assert_eq!(pos_tpl["is_default"], true);
+    assert_eq!(pos_tpl["paper_size"], "80mm");
+
+    // Verify activating pos_receipt did NOT deactivate invoice
+    let (status, inv_check) = send_json(
+        &app,
+        Method::GET,
+        &format!("/api/documents/templates/{inv_tpl_id}"),
+        Some(&token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(inv_check["is_default"], true);
+
+    // Duplicate invoice template, move element to custom position & switch to 80mm thermal invoice, then activate
+    let (status, inv_copy) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/documents/templates/{inv_tpl_id}/duplicate"),
+        Some(&token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let inv_copy_id = inv_copy["id"].as_str().unwrap().to_string();
+    assert_eq!(inv_copy["is_default"], false);
+
+    let (status, inv_copy_upd) = send_json(
+        &app,
+        Method::PUT,
+        &format!("/api/documents/templates/{inv_copy_id}"),
+        Some(&token),
+        Some(json!({
+            "doc_type": "invoice",
+            "name": "Thermal Invoice 80mm",
+            "paper_size": "80mm",
+            "width_mm": 80.0,
+            "height_mm": 210.0,
+            "orientation": "portrait",
+            "is_default": false,
+            "layout": { "elements": [{ "id": "logo", "type": "logo", "x": 30, "y": 5, "w": 20, "h": 20 }] }
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(inv_copy_upd["width_mm"], 80.0);
+
+    let (status, activated) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/documents/templates/{inv_copy_id}/activate"),
+        Some(&token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(activated["is_default"], true);
+
+    // Previous invoice default must now be inactive while pos_receipt remains active
+    let (_, prev_inv) = send_json(&app, Method::GET, &format!("/api/documents/templates/{inv_tpl_id}"), Some(&token), None).await;
+    let (_, still_pos) = send_json(&app, Method::GET, &format!("/api/documents/templates/{pos_tpl_id}"), Some(&token), None).await;
+    assert_eq!(prev_inv["is_default"], false);
+    assert_eq!(still_pos["is_default"], true);
+
+    // Reject invalid doc_type and invalid paper width
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/documents/templates",
+        Some(&token),
+        Some(json!({ "doc_type": "invalid_kind", "name": "Bad" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/documents/templates",
+        Some(&token),
+        Some(json!({ "doc_type": "invoice", "name": "Too Small", "width_mm": 10.0, "height_mm": 20.0 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // 4. Full JSON export includes preferences & document_templates
+    let (status, exported) = send_json(&app, Method::GET, "/api/settings/export.json", Some(&token), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(exported["document_templates"].as_array().unwrap().len(), 3);
+    assert_eq!(exported["settings"]["preferences"]["banking"]["mpesa_paybill"], "522522");
+
+    // 5. Reset preferences & re-import customization bundle
+    let (status, reset_res) = send_json(&app, Method::POST, "/api/settings/preferences/reset", Some(&token), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(reset_res["preferences"]["appearance"]["accent_preset"], "ocean");
+
+    let (status, imp_res) = send_json(
+        &app,
+        Method::POST,
+        "/api/settings/import-bundle",
+        Some(&token),
+        Some(json!({
+            "preferences": { "appearance": { "accent_preset": "violet" } },
+            "document_templates": [{
+                "doc_type": "waybill",
+                "name": "Imported 4x6 Label",
+                "paper_size": "100x150mm",
+                "width_mm": 100.0,
+                "height_mm": 150.0,
+                "orientation": "portrait",
+                "is_default": true,
+                "layout": { "elements": [] }
+            }]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(imp_res["imported_templates"], 1);
+    assert_eq!(imp_res["settings"]["preferences"]["appearance"]["accent_preset"], "violet");
+
+    // Delete copy template cleanly
+    let (status, _) = send_json(&app, Method::DELETE, &format!("/api/documents/templates/{inv_copy_id}"), Some(&token), None).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // 6. Verify new embedded frontend assets serve HTTP 200
+    for asset_path in ["/assets/doc_studio.js", "/assets/settings_rich.js"] {
+        let req = Request::builder().uri(asset_path).body(Body::empty()).unwrap();
+        let resp = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+    }
+}

@@ -139,7 +139,7 @@
   // --- Shared Split-Payment Picker (Cash / M-Pesa / Bank / Split) ---
 
   function mountPaymentPicker(container, totalCents, ctx, options = {}) {
-    const mode = options.defaultMode || 'Mpesa';
+    const mode = options.defaultMode || ctx.state.settings?.preferences?.operations?.default_payment_account || 'Mpesa';
     const allowCustomTotal = Boolean(options.allowPartial);
     const initialAmt = options.initialCents !== undefined ? options.initialCents : totalCents;
 
@@ -324,6 +324,21 @@
   // --- Shared Receipt Modal ---
 
   function openReceiptModal(sale, ctx, titleOverride = 'Sales Receipt') {
+    if (window.BizzyDocStudio) {
+      const lower = String(titleOverride || '').toLowerCase();
+      const docType = lower.includes('quotation') || lower.includes('quote')
+        ? 'quotation'
+        : lower.includes('invoice')
+          ? 'invoice'
+          : 'pos_receipt';
+      window.BizzyDocStudio.openDocumentPrintModal(
+        docType,
+        { ...sale, title_override: titleOverride },
+        ctx,
+        { title: `${titleOverride} · ${sale.sale_code || sale.quote_no || ''}` },
+      );
+      return;
+    }
     const s = ctx.state.settings;
     ctx.openModal({
       title: `${titleOverride} · ${sale.sale_code || sale.quote_no || ''}`,
@@ -592,7 +607,9 @@
           ctx.state.dashboard = null;
           ctx.toast(`Sale ${sale.sale_code} completed! Stock & balances updated.`, 'success');
           await renderRetail(root, ctx);
-          openReceiptModal(sale, ctx);
+          if (ctx.state.settings?.preferences?.operations?.auto_open_receipt !== false) {
+            openReceiptModal(sale, ctx);
+          }
         } catch (err) {
           ctx.toast(err.message, 'error');
         }
@@ -1956,6 +1973,12 @@
   // =========================================================================
 
   function openWaybillModal(s, ctx) {
+    if (window.BizzyDocStudio) {
+      window.BizzyDocStudio.openDocumentPrintModal('waybill', s, ctx, {
+        title: `Waybill · ${s.tracking_id}`,
+      });
+      return;
+    }
     ctx.openModal({
       title: `Waybill · ${s.tracking_id}`,
       bodyHtml: `

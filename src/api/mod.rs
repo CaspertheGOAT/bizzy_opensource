@@ -1,6 +1,7 @@
 pub mod auth;
 pub mod contacts;
 pub mod dashboard;
+pub mod documents;
 pub mod events;
 pub mod invoices;
 pub mod modules;
@@ -25,6 +26,7 @@ pub fn router() -> Router<AppState> {
         .route("/events", get(events::stream_events))
         .nest("/auth", auth::router())
         .nest("/dashboard", dashboard::router())
+        .nest("/documents", documents::router())
         .nest("/money", money::router())
         .nest("/modules", modules::router())
         .nest("/contacts", contacts::router())

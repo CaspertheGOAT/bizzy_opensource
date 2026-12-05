@@ -936,6 +936,12 @@
   // =========================================================================
 
   function openTicketPassModal(t, ctx) {
+    if (window.BizzyDocStudio) {
+      window.BizzyDocStudio.openDocumentPrintModal('ticket_pass', t, ctx, {
+        title: `Event Pass · ${t.ticket_code}`,
+      });
+      return;
+    }
     const s = ctx.state.settings;
     ctx.openModal({
       title: `Event Pass · ${t.ticket_code}`,

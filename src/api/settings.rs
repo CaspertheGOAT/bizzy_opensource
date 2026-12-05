@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::AppState;
+use crate::api::documents;
 use crate::auth::{AdminUser, AuthUser, hash_password, verify_password};
 use crate::db::seed;
 use crate::error::{AppError, AppResult};
@@ -18,6 +19,9 @@ use crate::models::{ALL_MODULE_IDS, BusinessSettings, User};
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/", get(get_settings).put(update_settings))
+        .route("/preferences", put(update_preferences))
+        .route("/preferences/reset", post(reset_preferences))
+        .route("/import-bundle", post(import_customization_bundle))
         .route("/modules", put(update_modules))
         .route("/users", get(list_users).post(create_user))
         .route("/users/{id}", put(update_user).delete(delete_user))
@@ -49,6 +53,7 @@ struct UpdateSettingsRequest {
     invoice_prefix: Option<String>,
     payment_terms_days: Option<i64>,
     fiscal_year_start_month: Option<i64>,
+    preferences: Option<Value>,
 }
 
 async fn update_settings(
@@ -62,6 +67,10 @@ async fn update_settings(
     }
     let validated_logo = match payload.logo_data_url.as_deref() {
         Some(raw) => Some(validate_logo_data_url(raw)?),
+        None => None,
+    };
+    let validated_prefs_patch = match payload.preferences {
+        Some(patch) => Some(validate_preferences_patch(patch)?),
         None => None,
     };
     let currency_code = payload
@@ -143,11 +152,93 @@ async fn update_settings(
                     ],
                 )?;
             }
+            if let Some(patch) = validated_prefs_patch {
+                apply_preferences_patch_conn(conn, &patch, &now)?;
+            }
             fetch_settings(conn)
         })
         .await?;
 
     Ok(Json(settings))
+}
+
+async fn update_preferences(
+    _admin: AdminUser,
+    State(state): State<AppState>,
+    Json(payload): Json<Value>,
+) -> AppResult<Json<BusinessSettings>> {
+    let patch = validate_preferences_patch(payload)?;
+    let settings = state
+        .db
+        .with_conn(move |conn| {
+            let now = Utc::now().to_rfc3339();
+            apply_preferences_patch_conn(conn, &patch, &now)?;
+            fetch_settings(conn)
+        })
+        .await?;
+    Ok(Json(settings))
+}
+
+async fn reset_preferences(
+    _admin: AdminUser,
+    State(state): State<AppState>,
+) -> AppResult<Json<BusinessSettings>> {
+    let settings = state
+        .db
+        .with_conn(|conn| {
+            let now = Utc::now().to_rfc3339();
+            conn.execute(
+                "UPDATE settings SET preferences_json = '{}', updated_at = ?1 WHERE id = 1",
+                params![now],
+            )?;
+            fetch_settings(conn)
+        })
+        .await?;
+    Ok(Json(settings))
+}
+
+#[derive(Debug, Deserialize)]
+struct ImportBundleRequest {
+    preferences: Option<Value>,
+    #[serde(default)]
+    document_templates: Vec<documents::UpsertTemplateRequest>,
+}
+
+async fn import_customization_bundle(
+    AdminUser(admin): AdminUser,
+    State(state): State<AppState>,
+    Json(payload): Json<ImportBundleRequest>,
+) -> AppResult<Json<Value>> {
+    let prefs_patch = match payload.preferences {
+        Some(p) => Some(validate_preferences_patch(p)?),
+        None => None,
+    };
+    let mut validated_templates = Vec::with_capacity(payload.document_templates.len());
+    for tpl in payload.document_templates {
+        validated_templates.push(documents::validate_upsert_request(tpl)?);
+    }
+
+    let (settings, imported_count) = state
+        .db
+        .with_conn(move |conn| {
+            let now = Utc::now().to_rfc3339();
+            if let Some(patch) = prefs_patch {
+                apply_preferences_patch_conn(conn, &patch, &now)?;
+            }
+            let mut count = 0usize;
+            for tpl in validated_templates {
+                documents::insert_template_conn(conn, tpl, Some(&admin.id))?;
+                count += 1;
+            }
+            let s = fetch_settings(conn)?;
+            Ok((s, count))
+        })
+        .await?;
+
+    Ok(Json(json!({
+        "imported_templates": imported_count,
+        "settings": settings
+    })))
 }
 
 async fn list_users(_auth: AuthUser, State(state): State<AppState>) -> AppResult<Json<Vec<User>>> {
@@ -420,6 +511,7 @@ async fn export_workspace_json(
                 conn,
                 "SELECT id, title, description, status, priority, due_date, assignee_id, contact_id FROM tasks",
             )?;
+            let document_templates = documents::fetch_templates(conn, None)?;
 
             Ok(json!({
                 "exported_at": Utc::now().to_rfc3339(),
@@ -429,9 +521,11 @@ async fn export_workspace_json(
                     "products": products_count,
                     "invoices": invoices_count,
                     "transactions": transactions_count,
-                    "tasks": tasks_count
+                    "tasks": tasks_count,
+                    "document_templates": document_templates.len()
                 },
                 "settings": settings,
+                "document_templates": document_templates,
                 "contacts": contacts,
                 "products": products,
                 "invoices": invoices,
@@ -572,22 +666,183 @@ pub fn validate_logo_data_url(raw: &str) -> AppResult<String> {
     Ok(trimmed.to_string())
 }
 
+pub fn default_preferences() -> Value {
+    json!({
+        "identity": {
+            "legal_name": "",
+            "registration_number": "",
+            "website": "",
+            "whatsapp": "",
+            "city": "",
+            "country": "",
+            "stamp_data_url": "",
+            "signature_data_url": "",
+            "signature_label": "Authorized Signature"
+        },
+        "banking": {
+            "bank_name": "",
+            "account_name": "",
+            "account_number": "",
+            "branch_code": "",
+            "swift_code": "",
+            "mpesa_paybill": "",
+            "mpesa_till": "",
+            "mpesa_account_ref": "",
+            "payment_instructions": ""
+        },
+        "appearance": {
+            "theme_mode": "system",
+            "accent_preset": "ocean",
+            "primary_color": "#0284c7",
+            "secondary_color": "#06b6d4",
+            "density": "comfortable",
+            "radius": "balanced",
+            "font_family": "system",
+            "sidebar_style": "full",
+            "default_landing": "apps",
+            "show_quick_actions": true,
+            "show_live_badge": true,
+            "compact_tables": false,
+            "animations_enabled": true
+        },
+        "localization": {
+            "currency_position": "before",
+            "decimal_places": 2,
+            "number_format": "comma_dot",
+            "negative_format": "minus",
+            "date_format": "YYYY-MM-DD",
+            "time_format": "24h",
+            "week_start": "monday",
+            "timezone": "UTC",
+            "default_period": "last_6_months"
+        },
+        "tax": {
+            "tax_label": "Tax",
+            "tax_mode": "exclusive",
+            "show_tax_breakdown": true,
+            "tax_rates": [
+                { "name": "Standard", "rate": 16.0, "is_default": false },
+                { "name": "Zero Rated", "rate": 0.0, "is_default": false }
+            ]
+        },
+        "numbering": {
+            "receipt_prefix": "RCP",
+            "quotation_prefix": "QUO",
+            "waybill_prefix": "BZY-COU",
+            "payslip_prefix": "PAY",
+            "ticket_prefix": "BZY-EVT",
+            "sequence_padding": 4,
+            "default_invoice_status": "sent",
+            "late_fee_pct": 0.0,
+            "default_invoice_notes": "Thank you for your business!",
+            "default_invoice_terms": "Payment is due within the stated terms. Please include the invoice number as your payment reference.",
+            "default_receipt_footer": "Thank you for your patronage! Please retain this receipt for your records."
+        },
+        "operations": {
+            "default_payment_account": "Cash",
+            "auto_open_receipt": true,
+            "pos_allow_negative_stock": false,
+            "pos_walkin_label": "Walk-in Customer",
+            "pos_auto_print": false,
+            "default_low_stock_threshold": 5,
+            "default_uom": "pcs",
+            "overdue_warning_days": 7,
+            "low_cash_warning_cents": 0,
+            "live_sync_enabled": true,
+            "keyboard_shortcuts_enabled": true,
+            "confirm_before_delete": true
+        }
+    })
+}
+
+fn merge_json(base: &mut Value, patch: &Value) {
+    match (base, patch) {
+        (Value::Object(base_map), Value::Object(patch_map)) => {
+            for (k, v) in patch_map {
+                match base_map.get_mut(k) {
+                    Some(existing) if existing.is_object() && v.is_object() => {
+                        merge_json(existing, v);
+                    }
+                    _ => {
+                        base_map.insert(k.clone(), v.clone());
+                    }
+                }
+            }
+        }
+        (base_slot, patch_val) => {
+            *base_slot = patch_val.clone();
+        }
+    }
+}
+
+fn validate_preferences_patch(mut patch: Value) -> AppResult<Value> {
+    let Some(obj) = patch.as_object_mut() else {
+        return Err(AppError::bad_request(
+            "Preferences payload must be a JSON object.",
+        ));
+    };
+
+    if let Some(identity) = obj.get_mut("identity").and_then(Value::as_object_mut) {
+        for img_key in ["stamp_data_url", "signature_data_url"] {
+            if let Some(val) = identity.get(img_key).and_then(Value::as_str) {
+                let validated = validate_logo_data_url(val)?;
+                identity.insert(img_key.to_string(), Value::String(validated));
+            }
+        }
+    }
+
+    let serialized = serde_json::to_string(&patch)
+        .map_err(|e| AppError::bad_request(format!("Invalid preferences JSON: {e}")))?;
+    if serialized.len() > 3_500_000 {
+        return Err(AppError::bad_request(
+            "Preferences payload is too large (max 3.5 MB).",
+        ));
+    }
+
+    Ok(patch)
+}
+
+fn apply_preferences_patch_conn(conn: &Connection, patch: &Value, now: &str) -> AppResult<()> {
+    let current_raw: String = conn.query_row(
+        "SELECT preferences_json FROM settings WHERE id = 1",
+        [],
+        |r| r.get(0),
+    )?;
+    let mut merged = default_preferences();
+    if let Ok(existing) = serde_json::from_str::<Value>(&current_raw) {
+        merge_json(&mut merged, &existing);
+    }
+    merge_json(&mut merged, patch);
+    let merged_json = serde_json::to_string(&merged)
+        .map_err(|e| AppError::internal(format!("Failed to serialize preferences: {e}")))?;
+    conn.execute(
+        "UPDATE settings SET preferences_json = ?1, updated_at = ?2 WHERE id = 1",
+        params![merged_json, now],
+    )?;
+    Ok(())
+}
+
 pub fn fetch_settings(conn: &Connection) -> AppResult<BusinessSettings> {
     let settings = conn.query_row(
         "SELECT company_name, tagline, logo_data_url, email, phone, address, tax_id,
                 currency_code, currency_symbol, default_tax_rate, invoice_prefix,
                 payment_terms_days, fiscal_year_start_month, primary_module,
-                enabled_modules, updated_at
+                enabled_modules, preferences_json, updated_at
          FROM settings
          WHERE id = 1",
         [],
         |r| {
             let primary_module: String = r.get(13)?;
             let enabled_raw: String = r.get(14)?;
+            let prefs_raw: String = r.get(15)?;
             let mut enabled_modules: Vec<String> =
                 serde_json::from_str(&enabled_raw).unwrap_or_else(|_| vec![primary_module.clone()]);
             if !enabled_modules.contains(&primary_module) {
                 enabled_modules.insert(0, primary_module.clone());
+            }
+            let mut preferences = default_preferences();
+            if let Ok(saved) = serde_json::from_str::<Value>(&prefs_raw) {
+                merge_json(&mut preferences, &saved);
             }
             Ok(BusinessSettings {
                 company_name: r.get(0)?,
@@ -605,7 +860,8 @@ pub fn fetch_settings(conn: &Connection) -> AppResult<BusinessSettings> {
                 fiscal_year_start_month: r.get(12)?,
                 primary_module,
                 enabled_modules,
-                updated_at: r.get(15)?,
+                preferences,
+                updated_at: r.get(16)?,
             })
         },
     )?;

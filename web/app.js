@@ -15,7 +15,9 @@
       payment_terms_days: 30,
       primary_module: '',
       enabled_modules: [],
+      preferences: {},
     },
+    documentTemplates: [],
     route: 'apps',
     period: 'last_6_months',
     moduleFilter: 'all',
@@ -95,6 +97,7 @@
     clock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>',
     waffle: '<svg viewBox="0 0 24 24" fill="currentColor"><rect x="3" y="3" width="4.5" height="4.5" rx="1"/><rect x="9.75" y="3" width="4.5" height="4.5" rx="1"/><rect x="16.5" y="3" width="4.5" height="4.5" rx="1"/><rect x="3" y="9.75" width="4.5" height="4.5" rx="1"/><rect x="9.75" y="9.75" width="4.5" height="4.5" rx="1"/><rect x="16.5" y="9.75" width="4.5" height="4.5" rx="1"/><rect x="3" y="16.5" width="4.5" height="4.5" rx="1"/><rect x="9.75" y="16.5" width="4.5" height="4.5" rx="1"/><rect x="16.5" y="16.5" width="4.5" height="4.5" rx="1"/></svg>',
     apps: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M17.5 14v7M14 17.5h7"/></svg>',
+    docStudio: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18M9 21V9"/><path d="M13 13h5M13 17h3"/></svg>',
     search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>',
   };
 
@@ -120,6 +123,9 @@
   }
 
   function formatMoney(cents, compact = false) {
+    if (window.BizzySettingsUI?.formatMoneyWithSettings) {
+      return window.BizzySettingsUI.formatMoneyWithSettings(cents, state.settings, compact);
+    }
     const sym = state.settings?.currency_symbol || '$';
     const num = Number(cents || 0) / 100;
     const sign = num < 0 ? '-' : '';
@@ -133,6 +139,13 @@
       minimumFractionDigits: 2,
       maximumFractionDigits: 2,
     })}`;
+  }
+
+  function formatDate(iso) {
+    if (window.BizzySettingsUI?.formatDateWithSettings) {
+      return window.BizzySettingsUI.formatDateWithSettings(iso, state.settings);
+    }
+    return String(iso || '');
   }
 
   function centsToInput(cents) {
@@ -254,6 +267,7 @@
     const next = cur === 'dark' ? 'light' : 'dark';
     document.documentElement.setAttribute('data-theme', next);
     localStorage.setItem('bizzy_theme', next);
+    window.BizzySettingsUI?.applyWorkspacePreferences(state.settings);
     render();
   }
 
@@ -295,6 +309,7 @@
     const modalRoot = document.getElementById('modal-root');
     if (modalRoot && modalRoot.children.length > 0) return true;
     if (state.route === 'simulator' && window.BizzySimulator?.isInteracting()) return true;
+    if (state.route === 'doc_studio' && window.BizzyDocStudio?.isInteracting()) return true;
     const el = document.activeElement;
     if (!el) return false;
     const tag = el.tagName;
@@ -319,6 +334,10 @@
   }
 
   function connectLiveEvents() {
+    if (state.settings?.preferences?.operations?.live_sync_enabled === false) {
+      disconnectLiveEvents();
+      return;
+    }
     if (!state.authenticated || eventSource || typeof EventSource === 'undefined') return;
     const es = new EventSource('/api/events');
     eventSource = es;
@@ -379,14 +398,26 @@
       state.needsSetup = status.needs_setup;
       state.authenticated = status.authenticated;
       state.user = status.user;
-      if (status.settings) state.settings = status.settings;
+      if (status.settings) {
+        state.settings = status.settings;
+        window.BizzySettingsUI?.applyWorkspacePreferences(state.settings);
+        const defPeriod = state.settings.preferences?.localization?.default_period;
+        if (defPeriod) state.period = defPeriod;
+      }
 
       const hashRoute = window.location.hash.replace(/^#/, '');
-      const validCore = ['apps', 'apps_store', 'dashboard', 'reports', 'simulator', 'invoices', 'transactions', 'contacts', 'products', 'tasks', 'settings'];
+      const validCore = ['apps', 'apps_store', 'dashboard', 'reports', 'simulator', 'invoices', 'transactions', 'contacts', 'products', 'tasks', 'doc_studio', 'settings'];
       if (validCore.includes(hashRoute) || hashRoute.startsWith('mod_')) {
         state.route = hashRoute;
       } else {
-        state.route = 'apps';
+        const landing = state.settings.preferences?.appearance?.default_landing || 'apps';
+        if (landing === 'primary_module' && state.settings.primary_module) {
+          state.route = `mod_${state.settings.primary_module}`;
+        } else if (validCore.includes(landing)) {
+          state.route = landing;
+        } else {
+          state.route = 'apps';
+        }
       }
 
       if (state.authenticated) {
@@ -411,6 +442,7 @@
       openModal,
       closeModal,
       formatMoney,
+      formatDate,
       centsToInput,
       parseMoneyToCents,
       todayIso,
@@ -422,6 +454,7 @@
       openContactModal,
       businessLogoSrc,
       hasCustomLogo,
+      readLogoFileToDataUrl,
     };
   }
 
@@ -444,6 +477,12 @@
         api(`/dashboard?${dashQs}`),
       ]);
       state.settings = freshSettings;
+      window.BizzySettingsUI?.applyWorkspacePreferences(state.settings);
+      if (state.settings?.preferences?.operations?.live_sync_enabled === false) {
+        disconnectLiveEvents();
+      } else if (!eventSource) {
+        connectLiveEvents();
+      }
       state.dashboard = freshDash;
       state.lastSyncTs = freshDash.generated_at || new Date().toISOString();
 
@@ -504,7 +543,19 @@
           break;
         }
         case 'settings': {
-          state.users = await api('/settings/users');
+          const [users, templates] = await Promise.all([
+            api('/settings/users'),
+            api('/documents/templates').catch(() => []),
+          ]);
+          state.users = users;
+          state.documentTemplates = templates;
+          window.BizzyDocStudio?.setSavedTemplates(templates);
+          break;
+        }
+        case 'doc_studio': {
+          const templates = await api('/documents/templates').catch(() => []);
+          state.documentTemplates = templates;
+          window.BizzyDocStudio?.setSavedTemplates(templates);
           break;
         }
         case 'simulator': {
@@ -865,6 +916,7 @@
       { route: 'products', label: 'Inventory', icon: ICONS.products, accent: 'linear-gradient(135deg, #1d4ed8 0%, #0284c7 100%)', pill: lowStockCount > 0 ? `${lowStockCount} low` : '', sub: k && k.total_products_count > 0 ? `${k.total_products_count} items` : '' },
       { route: 'tasks', label: 'Tasks', icon: ICONS.tasks, accent: 'linear-gradient(135deg, #0e7490 0%, #22d3ee 100%)', pill: openTasksCount > 0 ? `${openTasksCount} open` : '', sub: '' },
       { route: 'apps_store', label: 'Apps', icon: ICONS.apps, accent: 'linear-gradient(135deg, #2563eb 0%, #06b6d4 100%)', pill: `${enabledMods.length}/${totalCatalogMods}`, sub: '' },
+      { route: 'doc_studio', label: 'Document Studio', icon: ICONS.docStudio, accent: 'linear-gradient(135deg, #7c3aed 0%, #0284c7 100%)', pill: 'Editor', sub: 'A4, 80mm & custom' },
       { route: 'settings', label: 'Settings', icon: ICONS.settings, accent: 'linear-gradient(135deg, #334155 0%, #475569 100%)', pill: '', sub: '' },
     ];
 
@@ -1011,7 +1063,8 @@
       contacts: ['Contacts & CRM', 'Customers, suppliers, trade credit limits & outstanding balances'],
       products: ['Products & Inventory', 'Catalog pricing, wholesale packs, variants & stock levels'],
       tasks: ['Tasks & Operations', 'Track follow-ups, reorders, and operational milestones'],
-      settings: ['Workspace Settings', 'Company profile, billing defaults, team access & backups'],
+      doc_studio: ['Document Studio', 'Visual drag-and-drop designer for Invoices, PoS Receipts, Waybills, Payslips & Passes (A4, A5, 80mm, 58mm & Custom)'],
+      settings: ['Workspace Settings', 'Identity, appearance, localization, tax, PoS behavior, templates, team & backups'],
     };
     return map[route] || map.dashboard;
   }
@@ -1079,7 +1132,9 @@
               ${navBtn('transactions', 'Money & Ledger', ICONS.transactions)}
               ${navBtn('invoices', 'Invoices', ICONS.invoices, overdueCount > 0 ? `${overdueCount}` : '')}
               ${navBtn('products', 'Inventory', ICONS.products, lowStockCount > 0 ? `${lowStockCount}` : '')}
+              ${navBtn('doc_studio', 'Document Studio', ICONS.docStudio, 'PDF')}
               ${navBtn('apps_store', 'Bizzy Apps', ICONS.apps)}
+              ${navBtn('settings', 'Settings', ICONS.settings)}
             </div>
           </div>
         </nav>
@@ -1117,6 +1172,7 @@
           <div>
             <div class="nav-section-label">Workspace</div>
             <div class="nav-list">
+              ${navBtn('doc_studio', 'Document Studio', ICONS.docStudio, 'Editor', 'badge-sky')}
               ${navBtn('apps_store', 'Bizzy Apps', ICONS.apps)}
               ${navBtn('settings', 'Settings', ICONS.settings)}
             </div>
@@ -1174,7 +1230,9 @@
                   const meta = window.BizzyModules.getMeta(mid);
                   return `<option value="mod_${esc(mid)}" ${state.route === `mod_${mid}` ? 'selected' : ''}>${esc(meta.name)}</option>`;
                 }).join('')}
+                <option value="doc_studio" ${state.route === 'doc_studio' ? 'selected' : ''}>🎨 Document Studio</option>
                 <option value="apps_store" ${state.route === 'apps_store' ? 'selected' : ''}>+ Bizzy Apps Store</option>
+                <option value="settings" ${state.route === 'settings' ? 'selected' : ''}>⚙ Workspace Settings</option>
               </select>
               <div class="page-heading">
                 <h1>${esc(title)}</h1>
@@ -1182,13 +1240,17 @@
               </div>
             </div>
             <div class="topbar-actions">
-              <span class="live-pill ${state.liveConnected ? 'connected' : ''}" data-live-pill title="Real-time database sync">
-                <span class="live-dot"></span>
-                <span data-live-label>${state.liveConnected ? 'Live DB' : 'Connecting...'}</span>
-              </span>
-              <button class="btn btn-secondary btn-sm" id="quick-move-money-btn">⇄ Move Money</button>
-              <button class="btn btn-secondary btn-sm" id="quick-expense-btn">${ICONS.plus} Expense</button>
-              <button class="btn btn-primary btn-sm" id="quick-invoice-btn">${ICONS.plus} New Invoice</button>
+              ${state.settings.preferences?.appearance?.show_live_badge !== false ? `
+                <span class="live-pill ${state.liveConnected ? 'connected' : ''}" data-live-pill title="Real-time database sync">
+                  <span class="live-dot"></span>
+                  <span data-live-label>${state.liveConnected ? 'Live DB' : 'Connecting...'}</span>
+                </span>
+              ` : ''}
+              ${state.settings.preferences?.appearance?.show_quick_actions !== false ? `
+                <button class="btn btn-secondary btn-sm" id="quick-move-money-btn">⇄ Move Money</button>
+                <button class="btn btn-secondary btn-sm" id="quick-expense-btn">${ICONS.plus} Expense</button>
+                <button class="btn btn-primary btn-sm" id="quick-invoice-btn">${ICONS.plus} New Invoice</button>
+              ` : ''}
             </div>
           </header>
 
@@ -1229,9 +1291,9 @@
       state.sidebarOpen = false;
       render();
     };
-    document.getElementById('quick-move-money-btn').onclick = () => window.BizzyModules.openMoveMoneyModal(moduleCtx());
-    document.getElementById('quick-expense-btn').onclick = () => openTransactionModal(null, 'expense');
-    document.getElementById('quick-invoice-btn').onclick = () => openInvoiceModal(null);
+    document.getElementById('quick-move-money-btn')?.addEventListener('click', () => window.BizzyModules.openMoveMoneyModal(moduleCtx()));
+    document.getElementById('quick-expense-btn')?.addEventListener('click', () => openTransactionModal(null, 'expense'));
+    document.getElementById('quick-invoice-btn')?.addEventListener('click', () => openInvoiceModal(null));
 
     const viewRoot = document.getElementById('view-root');
     if (state.route === 'apps_store' && window.BizzyModules) {
@@ -1247,6 +1309,9 @@
       case 'reports': renderReportsView(viewRoot); break;
       case 'simulator':
         if (window.BizzySimulator) window.BizzySimulator.render(viewRoot, moduleCtx());
+        break;
+      case 'doc_studio':
+        if (window.BizzyDocStudio) window.BizzyDocStudio.render(viewRoot, moduleCtx());
         break;
       case 'invoices': renderInvoicesView(viewRoot); break;
       case 'transactions': renderTransactionsView(viewRoot); break;
@@ -2058,6 +2123,18 @@
   }
 
   function openInvoicePrintModal(inv) {
+    if (window.BizzyDocStudio) {
+      const contact = (state.contacts || []).find((c) => c.id === inv.contact_id);
+      const enriched = {
+        ...inv,
+        contact_phone: inv.contact_phone || contact?.phone || '',
+        contact_address: inv.contact_address || contact?.address || '',
+      };
+      window.BizzyDocStudio.openDocumentPrintModal('invoice', enriched, moduleCtx(), {
+        title: `Invoice ${inv.invoice_number}`,
+      });
+      return;
+    }
     const s = state.settings;
     openModal({
       title: `Invoice ${inv.invoice_number}`,
@@ -2177,7 +2254,7 @@
           <div class="form-field">
             <label>Status</label>
             <select class="select" name="status">
-              ${['draft', 'sent', 'paid', 'overdue', 'cancelled'].map((st) => `<option value="${st}" ${(inv?.status || 'sent') === st ? 'selected' : ''}>${st[0].toUpperCase() + st.slice(1)}</option>`).join('')}
+              ${['draft', 'sent', 'paid', 'overdue', 'cancelled'].map((st) => `<option value="${st}" ${(inv?.status || state.settings.preferences?.numbering?.default_invoice_status || 'sent') === st ? 'selected' : ''}>${st[0].toUpperCase() + st.slice(1)}</option>`).join('')}
             </select>
           </div>
           <div class="form-field">
@@ -2204,7 +2281,7 @@
 
           <div class="form-field full">
             <label>Notes / Payment Instructions</label>
-            <textarea class="textarea" name="notes" placeholder="Thank you for your business!">${esc(inv?.notes || '')}</textarea>
+            <textarea class="textarea" name="notes" placeholder="Thank you for your business!">${esc(inv ? (inv.notes || '') : (state.settings.preferences?.numbering?.default_invoice_notes || ''))}</textarea>
           </div>
         </form>
       `,
@@ -3175,6 +3252,10 @@
   // --- View 8: Settings ---
 
   function renderSettingsView(root) {
+    if (window.BizzySettingsUI) {
+      window.BizzySettingsUI.render(root, moduleCtx());
+      return;
+    }
     const s = state.settings;
     const isAdmin = state.user?.role === 'admin';
     const allMods = window.BizzyModules?.CATALOG || [];
@@ -3561,6 +3642,7 @@
 
   window.addEventListener('keydown', (e) => {
     if (!state.authenticated) return;
+    if (state.settings?.preferences?.operations?.keyboard_shortcuts_enabled === false) return;
     if (e.altKey && (e.key === 'a' || e.key === 'A')) {
       e.preventDefault();
       navigate(state.route === 'apps' ? 'dashboard' : 'apps');

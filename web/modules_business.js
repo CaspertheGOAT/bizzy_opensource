@@ -549,6 +549,12 @@
   // =========================================================================
 
   function openPayslipModal(run, slip, ctx) {
+    if (window.BizzyDocStudio) {
+      window.BizzyDocStudio.openDocumentPrintModal('payslip', { run, slip }, ctx, {
+        title: `Payslip · ${slip.employee_name} (${run.pay_period})`,
+      });
+      return;
+    }
     const s = ctx.state.settings;
     ctx.openModal({
       title: `Payslip · ${slip.employee_name} (${run.pay_period})`,

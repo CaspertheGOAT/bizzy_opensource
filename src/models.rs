@@ -23,6 +23,15 @@ pub const ALL_MODULE_IDS: &[&str] = &[
     "events",
 ];
 
+pub const ALL_DOC_TYPES: &[&str] = &[
+    "invoice",
+    "pos_receipt",
+    "quotation",
+    "waybill",
+    "payslip",
+    "ticket_pass",
+];
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct User {
     pub id: String,
@@ -51,6 +60,25 @@ pub struct BusinessSettings {
     pub fiscal_year_start_month: i64,
     pub primary_module: String,
     pub enabled_modules: Vec<String>,
+    pub preferences: serde_json::Value,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DocumentTemplate {
+    pub id: String,
+    pub doc_type: String,
+    pub name: String,
+    pub description: String,
+    pub preset_key: String,
+    pub paper_size: String,
+    pub width_mm: f64,
+    pub height_mm: f64,
+    pub orientation: String,
+    pub is_default: bool,
+    pub layout: serde_json::Value,
+    pub created_by: Option<String>,
+    pub created_at: String,
     pub updated_at: String,
 }
 

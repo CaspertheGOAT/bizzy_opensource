@@ -1081,6 +1081,31 @@ const MIGRATIONS: &[Migration] = &[
         CREATE INDEX IF NOT EXISTS idx_ev_expenses_event ON ev_expenses(event_id);
     "#,
     },
+    Migration {
+        version: 6,
+        name: "rich_settings_and_document_templates",
+        sql: r#"
+        ALTER TABLE settings ADD COLUMN preferences_json TEXT NOT NULL DEFAULT '{}';
+
+        CREATE TABLE IF NOT EXISTS document_templates (
+            id TEXT PRIMARY KEY,
+            doc_type TEXT NOT NULL CHECK (doc_type IN ('invoice', 'pos_receipt', 'quotation', 'waybill', 'payslip', 'ticket_pass')),
+            name TEXT NOT NULL,
+            description TEXT NOT NULL DEFAULT '',
+            preset_key TEXT NOT NULL DEFAULT '',
+            paper_size TEXT NOT NULL DEFAULT 'A4',
+            width_mm REAL NOT NULL DEFAULT 210.0,
+            height_mm REAL NOT NULL DEFAULT 297.0,
+            orientation TEXT NOT NULL DEFAULT 'portrait' CHECK (orientation IN ('portrait', 'landscape')),
+            is_default INTEGER NOT NULL DEFAULT 0,
+            layout_json TEXT NOT NULL DEFAULT '{}',
+            created_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_doc_templates_type_default ON document_templates(doc_type, is_default);
+    "#,
+    },
 ];
 
 pub fn run(conn: &mut Connection) -> rusqlite::Result<()> {
