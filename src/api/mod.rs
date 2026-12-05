@@ -7,6 +7,7 @@ pub mod modules;
 pub mod money;
 pub mod products;
 pub mod settings;
+pub mod simulator;
 pub mod tasks;
 pub mod transactions;
 
@@ -31,6 +32,7 @@ pub fn router() -> Router<AppState> {
         .nest("/invoices", invoices::router())
         .nest("/transactions", transactions::router())
         .nest("/tasks", tasks::router())
+        .nest("/simulator", simulator::router())
         .nest("/settings", settings::router())
 }
 

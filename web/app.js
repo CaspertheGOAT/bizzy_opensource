@@ -75,6 +75,7 @@
   const ICONS = {
     dashboard: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></svg>',
     reports: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3v18h18"/><path d="M7 14l4-4 3 3 6-6"/></svg>',
+    simulator: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/></svg>',
     invoices: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M8 13h8M8 17h5"/></svg>',
     transactions: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2v20M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/></svg>',
     contacts: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>',
@@ -293,6 +294,7 @@
   function isUserEditing() {
     const modalRoot = document.getElementById('modal-root');
     if (modalRoot && modalRoot.children.length > 0) return true;
+    if (state.route === 'simulator' && window.BizzySimulator?.isInteracting()) return true;
     const el = document.activeElement;
     if (!el) return false;
     const tag = el.tagName;
@@ -380,7 +382,7 @@
       if (status.settings) state.settings = status.settings;
 
       const hashRoute = window.location.hash.replace(/^#/, '');
-      const validCore = ['apps', 'apps_store', 'dashboard', 'reports', 'invoices', 'transactions', 'contacts', 'products', 'tasks', 'settings'];
+      const validCore = ['apps', 'apps_store', 'dashboard', 'reports', 'simulator', 'invoices', 'transactions', 'contacts', 'products', 'tasks', 'settings'];
       if (validCore.includes(hashRoute) || hashRoute.startsWith('mod_')) {
         state.route = hashRoute;
       } else {
@@ -503,6 +505,12 @@
         }
         case 'settings': {
           state.users = await api('/settings/users');
+          break;
+        }
+        case 'simulator': {
+          if (window.BizzySimulator && !window.BizzySimulator.isInteracting()) {
+            await window.BizzySimulator.refreshSnapshot(moduleCtx());
+          }
           break;
         }
       }
@@ -850,6 +858,7 @@
     const coreApps = [
       { route: 'dashboard', label: 'Dashboard', icon: ICONS.dashboard, accent: 'linear-gradient(135deg, #1d4ed8 0%, #06b6d4 100%)', pill: '', sub: k ? `${formatMoney(k.net_profit_cents, true)} net` : '' },
       { route: 'reports', label: 'P&L Reports', icon: ICONS.reports, accent: 'linear-gradient(135deg, #0369a1 0%, #0ea5e9 100%)', pill: '', sub: '' },
+      { route: 'simulator', label: 'Financial Simulator', icon: ICONS.simulator, accent: 'linear-gradient(135deg, #1d4ed8 0%, #0284c7 52%, #06b6d4 100%)', pill: 'What-If', sub: '6 decision paths' },
       { route: 'invoices', label: 'Invoices', icon: ICONS.invoices, accent: 'linear-gradient(135deg, #1e40af 0%, #3b82f6 100%)', pill: overdueCount > 0 ? `${overdueCount} due` : '', sub: k && k.total_invoices_count > 0 ? `${k.total_invoices_count} total` : '' },
       { route: 'transactions', label: 'Money & Ledger', icon: ICONS.transactions, accent: 'linear-gradient(135deg, #0f766e 0%, #06b6d4 100%)', pill: '', sub: k && k.total_transactions_count > 0 ? `${k.total_transactions_count} entries` : '' },
       { route: 'contacts', label: 'Contacts (CRM)', icon: ICONS.contacts, accent: 'linear-gradient(135deg, #0284c7 0%, #22d3ee 100%)', pill: '', sub: k && k.total_contacts_count > 0 ? `${k.total_contacts_count} saved` : '' },
@@ -996,6 +1005,7 @@
     const map = {
       dashboard: ['Dashboard & Financial Overview', 'Real-time KPIs, Cash/M-Pesa/Bank accounts, revenue vs. expenses & alerts'],
       reports: ['Financial Statements & P&L', 'Profit & Loss summary, tax breakdown, and monthly performance'],
+      simulator: ['Financial Simulator', 'Adaptive cash-flow decision pathways, 12-month stress testing & readiness scoring'],
       invoices: ['Invoices & Billing', 'Create, send, print, and collect customer invoices'],
       transactions: ['Expenses & Cash Flow Ledger', 'Track every Cash, M-Pesa & Bank inflow and outgoing expense'],
       contacts: ['Contacts & CRM', 'Customers, suppliers, trade credit limits & outstanding balances'],
@@ -1065,6 +1075,7 @@
             <div class="nav-section-label">Shared Finance &amp; HQ</div>
             <div class="nav-list">
               ${navBtn('dashboard', 'Dashboard', ICONS.dashboard)}
+              ${navBtn('simulator', 'Financial Simulator', ICONS.simulator, 'What-If', 'badge-sky')}
               ${navBtn('transactions', 'Money & Ledger', ICONS.transactions)}
               ${navBtn('invoices', 'Invoices', ICONS.invoices, overdueCount > 0 ? `${overdueCount}` : '')}
               ${navBtn('products', 'Inventory', ICONS.products, lowStockCount > 0 ? `${lowStockCount}` : '')}
@@ -1080,6 +1091,7 @@
             <div class="nav-list">
               ${navBtn('dashboard', 'Dashboard', ICONS.dashboard)}
               ${navBtn('reports', 'P&L & Reports', ICONS.reports)}
+              ${navBtn('simulator', 'Financial Simulator', ICONS.simulator, 'What-If', 'badge-sky')}
             </div>
           </div>
           <div>
@@ -1233,6 +1245,9 @@
     switch (state.route) {
       case 'dashboard': renderDashboardView(viewRoot); break;
       case 'reports': renderReportsView(viewRoot); break;
+      case 'simulator':
+        if (window.BizzySimulator) window.BizzySimulator.render(viewRoot, moduleCtx());
+        break;
       case 'invoices': renderInvoicesView(viewRoot); break;
       case 'transactions': renderTransactionsView(viewRoot); break;
       case 'contacts': renderContactsView(viewRoot); break;

@@ -972,3 +972,245 @@ async fn realtime_db_driven_workspace_has_zero_static_data() {
             .contains("text/event-stream")
     );
 }
+
+#[tokio::test]
+async fn financial_simulator_snapshot_branching_and_evaluation_end_to_end() {
+    let app = test_app();
+
+    // 1. Unauthenticated access is rejected
+    let (status, _) = send_json(&app, Method::GET, "/api/simulator/snapshot", None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // 2. Setup a fresh workspace (KES currency, no demo data yet)
+    let (status, setup) = send_json(
+        &app,
+        Method::POST,
+        "/api/auth/setup",
+        None,
+        Some(json!({
+            "company_name": "Nairobi Craft Co",
+            "currency_code": "KES",
+            "currency_symbol": "Ksh ",
+            "primary_module": "retail",
+            "enabled_modules": ["retail"],
+            "full_name": "Amina Founder",
+            "email": "amina@craft.example",
+            "password": "password1234",
+            "load_demo_data": false
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let token = setup["token"].as_str().unwrap().to_string();
+
+    // 3. Empty workspace injects sparse-history baseline questions
+    let (status, empty_snap) = send_json(
+        &app,
+        Method::GET,
+        "/api/simulator/snapshot",
+        Some(&token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(empty_snap["snapshot"]["has_reliable_history"], false);
+    assert_eq!(empty_snap["pathways"].as_array().unwrap().len(), 6);
+
+    let (status, sparse_path) = send_json(
+        &app,
+        Method::POST,
+        "/api/simulator/pathway",
+        Some(&token),
+        Some(json!({ "pathway_id": "car_loan", "answers": {} })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let sparse_ids: Vec<&str> = sparse_path["questions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|q| q["id"].as_str().unwrap())
+        .collect();
+    assert!(sparse_ids.contains(&"baseline_income"));
+    assert!(sparse_ids.contains(&"baseline_expenses"));
+    assert!(sparse_ids.contains(&"baseline_cash"));
+
+    // 4. Seed real product + income/rent/payroll/transport transactions in current month
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/products",
+        Some(&token),
+        Some(json!({
+            "sku": "SIM-PROD-1",
+            "name": "Artisan Bag",
+            "kind": "product",
+            "unit_cost_cents": 200000,
+            "unit_price_cents": 400000,
+            "stock_qty": 25
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let today = chrono::Utc::now().date_naive().format("%Y-%m-%d").to_string();
+    let seed_txs = vec![
+        json!({
+            "kind": "income",
+            "category": "Sales",
+            "description": "Monthly storefront sales",
+            "amount_cents": 350000000, // Ksh 3,500,000
+            "tx_date": today,
+            "account": "Bank"
+        }),
+        json!({
+            "kind": "expense",
+            "category": "Office Rent",
+            "description": "Main shop rent",
+            "amount_cents": 6000000, // Ksh 60,000
+            "tx_date": today,
+            "account": "Bank"
+        }),
+        json!({
+            "kind": "expense",
+            "category": "Salaries & Payroll",
+            "description": "Monthly staff payroll",
+            "amount_cents": 12000000, // Ksh 120,000
+            "tx_date": today,
+            "account": "Bank"
+        }),
+        json!({
+            "kind": "expense",
+            "category": "Transport & Fuel",
+            "description": "Courier & van fuel",
+            "amount_cents": 2000000, // Ksh 20,000
+            "tx_date": today,
+            "account": "Cash"
+        }),
+    ];
+    for tx in seed_txs {
+        let (st, _) =
+            send_json(&app, Method::POST, "/api/transactions", Some(&token), Some(tx)).await;
+        assert_eq!(st, StatusCode::CREATED);
+    }
+
+    // 5. Snapshot auto-detects live revenue, rent, payroll, transport, cash & gross margin (50%)
+    let (status, live_snap) = send_json(
+        &app,
+        Method::GET,
+        "/api/simulator/snapshot",
+        Some(&token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let snap = &live_snap["snapshot"];
+    assert_eq!(snap["has_reliable_history"], true);
+    assert_eq!(snap["currency_code"], "KES");
+    assert_eq!(snap["monthly_income"], 3_500_000.0);
+    assert_eq!(snap["monthly_expenses"], 200_000.0);
+    assert_eq!(snap["liquid_cash"], 3_300_000.0);
+    assert_eq!(snap["detected_rent"], 60_000.0);
+    assert_eq!(snap["monthly_payroll"], 120_000.0);
+    assert_eq!(snap["detected_transport"], 20_000.0);
+    assert_eq!(snap["gross_margin"], 0.5);
+    assert_eq!(snap["employee_count"], 1);
+
+    // 6. Dynamic pathway branching: workspace_upgrade prefills rent & unlocks hire branch
+    let (status, ws_path) = send_json(
+        &app,
+        Method::POST,
+        "/api/simulator/pathway",
+        Some(&token),
+        Some(json!({
+            "pathway_id": "workspace_upgrade",
+            "answers": {
+                "ws_hire_more": true,
+                "ws_revenue_lift": "moderate"
+            }
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let ws_qs = ws_path["questions"].as_array().unwrap();
+    let rent_q = ws_qs.iter().find(|q| q["id"] == "ws_current_rent").unwrap();
+    assert_eq!(rent_q["default_value"], 60_000.0);
+    assert!(ws_qs.iter().any(|q| q["id"] == "ws_new_hires"));
+    assert!(ws_qs.iter().any(|q| q["id"] == "ws_new_hire_pay"));
+    assert!(ws_qs.iter().any(|q| q["id"] == "ws_ramp_months"));
+    assert!(!ws_qs.iter().any(|q| q["id"] == "baseline_income"));
+
+    // 7. Evaluate comfortable workspace upgrade -> Safe verdict
+    let (status, safe_eval) = send_json(
+        &app,
+        Method::POST,
+        "/api/simulator/evaluate",
+        Some(&token),
+        Some(json!({
+            "pathway_id": "workspace_upgrade",
+            "answers": {
+                "ws_current_rent": 60000,
+                "ws_new_rent": 110000,
+                "ws_upfront": 330000,
+                "ws_funding": "cash",
+                "ws_emp_count": 3,
+                "ws_emp_avg_pay": 40000,
+                "ws_hire_more": false,
+                "ws_utilities_delta": 10000,
+                "ws_revenue_lift": "none"
+            },
+            "stress_income_drop_pct": 20
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(safe_eval["verdict"], "safe");
+    assert!(safe_eval["readiness_score"].as_i64().unwrap() >= 72);
+    assert_eq!(safe_eval["base_trajectory"].as_array().unwrap().len(), 13);
+    assert_eq!(safe_eval["stress_trajectory"].as_array().unwrap().len(), 13);
+    assert_eq!(safe_eval["pillars"].as_array().unwrap().len(), 5);
+    assert!(!safe_eval["levers"].as_array().unwrap().is_empty());
+
+    // 8. Evaluate overstretched cash car purchase exceeding reserves -> Risky verdict
+    let (status, risky_eval) = send_json(
+        &app,
+        Method::POST,
+        "/api/simulator/evaluate",
+        Some(&token),
+        Some(json!({
+            "pathway_id": "car_loan",
+            "answers": {
+                "car_funding": "cash",
+                "car_price": 8000000,
+                "car_purpose": "personal",
+                "car_running": 45000,
+                "car_transport_offset": 20000
+            },
+            "stress_income_drop_pct": 25
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(risky_eval["verdict"], "risky");
+    assert!(risky_eval["cash_after_upfront"].as_f64().unwrap() < 0.0);
+    assert!(!risky_eval["warnings"].as_array().unwrap().is_empty());
+
+    // 9. Verify embedded /assets/simulator.js asset serves cleanly
+    let sim_req = Request::builder()
+        .uri("/assets/simulator.js")
+        .body(Body::empty())
+        .unwrap();
+    let sim_resp = app.clone().oneshot(sim_req).await.unwrap();
+    assert_eq!(sim_resp.status(), StatusCode::OK);
+    let sim_js = String::from_utf8(
+        sim_resp
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes()
+            .to_vec(),
+    )
+    .unwrap();
+    assert!(sim_js.contains("BizzySimulator"));
+}
