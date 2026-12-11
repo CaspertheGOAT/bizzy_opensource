@@ -14,6 +14,7 @@ const MODULES_BUSINESS_JS: &str = include_str!("../web/modules_business.js");
 const MODULES_VERTICALS_JS: &str = include_str!("../web/modules_verticals.js");
 const SIMULATOR_JS: &str = include_str!("../web/simulator.js");
 const DOC_STUDIO_JS: &str = include_str!("../web/doc_studio.js");
+const PAYMENTS_JS: &str = include_str!("../web/payments.js");
 const SETTINGS_RICH_JS: &str = include_str!("../web/settings_rich.js");
 const LOGO_PNG: &[u8] = include_bytes!("../web/logo.png");
 
@@ -27,6 +28,7 @@ pub fn router() -> Router<AppState> {
         .route("/assets/modules_verticals.js", get(serve_modules_verticals_js))
         .route("/assets/simulator.js", get(serve_simulator_js))
         .route("/assets/doc_studio.js", get(serve_doc_studio_js))
+        .route("/assets/payments.js", get(serve_payments_js))
         .route("/assets/settings_rich.js", get(serve_settings_rich_js))
         .route("/assets/logo.png", get(serve_logo))
         .route("/favicon.png", get(serve_logo))
@@ -173,6 +175,16 @@ async fn serve_doc_studio_js(State(state): State<AppState>) -> Response {
         &state,
         "doc_studio.js",
         DOC_STUDIO_JS,
+        "application/javascript; charset=utf-8",
+        "no-cache",
+    )
+}
+
+async fn serve_payments_js(State(state): State<AppState>) -> Response {
+    serve_text_asset(
+        &state,
+        "payments.js",
+        PAYMENTS_JS,
         "application/javascript; charset=utf-8",
         "no-cache",
     )

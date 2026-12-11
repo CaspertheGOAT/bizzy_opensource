@@ -1923,3 +1923,609 @@ async fn rich_settings_and_document_studio_templates_work_end_to_end() {
         assert_eq!(resp.status(), StatusCode::OK);
     }
 }
+
+#[tokio::test]
+async fn payment_integrations_mpesa_stk_push_paystack_and_multi_gateways_end_to_end() {
+    use hmac::{Hmac, Mac};
+    use sha2::{Sha256, Sha512};
+
+    let app = test_app();
+
+    // 1. Setup workspace as Admin
+    let (status, setup) = send_json(
+        &app,
+        Method::POST,
+        "/api/auth/setup",
+        None,
+        Some(json!({
+            "company_name": "Nairobi Tech Shop",
+            "currency_code": "KES",
+            "currency_symbol": "Ksh ",
+            "default_tax_rate": 0.0,
+            "full_name": "Amina Admin",
+            "email": "amina@nairobi.example",
+            "password": "adminpassword123",
+            "load_demo_data": false
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let admin_token = setup["token"].as_str().unwrap().to_string();
+
+    // Create a member (cashier) user to verify RBAC
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/settings/users",
+        Some(&admin_token),
+        Some(json!({
+            "full_name": "Brian Cashier",
+            "email": "brian@nairobi.example",
+            "role": "member",
+            "password": "memberpassword123"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let (status, login) = send_json(
+        &app,
+        Method::POST,
+        "/api/auth/login",
+        None,
+        Some(json!({
+            "email": "brian@nairobi.example",
+            "password": "memberpassword123"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let member_token = login["token"].as_str().unwrap().to_string();
+
+    // Member cannot read/write admin integration secrets
+    let (status, _) = send_json(&app, Method::GET, "/api/payments/integrations", Some(&member_token), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = send_json(
+        &app,
+        Method::PUT,
+        "/api/payments/integrations/mpesa",
+        Some(&member_token),
+        Some(json!({ "enabled": true, "environment": "sandbox" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Member CAN view safe public provider summaries (5 supported platforms)
+    let (status, providers) = send_json(&app, Method::GET, "/api/payments/providers", Some(&member_token), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(providers.as_array().unwrap().len(), 5);
+
+    // 2. Reject enabling local simulator in live mode
+    let (status, _) = send_json(
+        &app,
+        Method::PUT,
+        "/api/payments/integrations/mpesa",
+        Some(&admin_token),
+        Some(json!({
+            "enabled": true,
+            "environment": "live",
+            "simulate_locally": true
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // 3. Configure M-Pesa (Safaricom Daraja) with API keys + webhook secret + sandbox simulator
+    let mpesa_secret_key = "mpesa_super_secret_consumer_key_9988";
+    let mpesa_wh_token = "mpesa-wh-secret-xyz";
+    let (status, mp_cfg) = send_json(
+        &app,
+        Method::PUT,
+        "/api/payments/integrations/mpesa",
+        Some(&admin_token),
+        Some(json!({
+            "enabled": true,
+            "environment": "sandbox",
+            "simulate_locally": true,
+            "public_config": {
+                "shortcode": "174379",
+                "transaction_type": "CustomerPayBillOnline",
+                "account_reference_prefix": "NTS",
+                "callback_url": "https://shop.example/api/payments/webhooks/mpesa",
+                "settlement_account": "Mpesa"
+            },
+            "secrets": {
+                "consumer_key": mpesa_secret_key,
+                "consumer_secret": "mpesa_consumer_secret_5544",
+                "passkey": "bfb279f9aa9bdbcf158e97dd71a467cd2e0c893059b10f78e6b72ada1ed2c919",
+                "webhook_secret": mpesa_wh_token
+            }
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(mp_cfg["enabled"], true);
+    assert_eq!(mp_cfg["ready"], true);
+    assert_eq!(mp_cfg["secret_flags"]["consumer_key"], true);
+    assert_eq!(mp_cfg["masked_secrets"]["consumer_key"], "••••••••9988");
+    assert!(!mp_cfg.to_string().contains(mpesa_secret_key));
+
+    // Re-saving without secrets preserves existing stored secrets
+    let (status, mp_cfg2) = send_json(
+        &app,
+        Method::PUT,
+        "/api/payments/integrations/mpesa",
+        Some(&admin_token),
+        Some(json!({
+            "enabled": true,
+            "environment": "sandbox",
+            "simulate_locally": true,
+            "public_config": {
+                "shortcode": "174379",
+                "transaction_type": "CustomerPayBillOnline",
+                "account_reference_prefix": "NTS2",
+                "settlement_account": "Mpesa"
+            },
+            "secrets": {}
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(mp_cfg2["masked_secrets"]["consumer_key"], "••••••••9988");
+
+    // Secrets must NEVER appear in /api/settings or /api/settings/export.json
+    let (_, settings_res) = send_json(&app, Method::GET, "/api/settings", Some(&admin_token), None).await;
+    let (_, export_res) = send_json(&app, Method::GET, "/api/settings/export.json", Some(&admin_token), None).await;
+    assert!(!settings_res.to_string().contains(mpesa_secret_key));
+    assert!(!export_res.to_string().contains(mpesa_secret_key));
+
+    // 4. Create customer, product & unpaid invoice, then send M-Pesa STK Push
+    let (status, customer) = send_json(
+        &app,
+        Method::POST,
+        "/api/contacts",
+        Some(&admin_token),
+        Some(json!({
+            "kind": "customer",
+            "name": "Wanjiku Kamau",
+            "phone": "0712345678",
+            "email": "wanjiku@example.com"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let customer_id = customer["id"].as_str().unwrap().to_string();
+
+    let (status, prod) = send_json(
+        &app,
+        Method::POST,
+        "/api/products",
+        Some(&admin_token),
+        Some(json!({
+            "sku": "STK-PROD-1",
+            "name": "POS Thermal Printer",
+            "kind": "product",
+            "unit_cost_cents": 80000,
+            "unit_price_cents": 150000,
+            "stock_qty": 10
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let prod_id = prod["id"].as_str().unwrap().to_string();
+
+    let today = chrono::Utc::now().date_naive().format("%Y-%m-%d").to_string();
+    let (status, inv) = send_json(
+        &app,
+        Method::POST,
+        "/api/invoices",
+        Some(&admin_token),
+        Some(json!({
+            "contact_id": customer_id,
+            "status": "sent",
+            "issue_date": today,
+            "due_date": today,
+            "tax_rate": 0.0,
+            "items": [{
+                "product_id": prod_id,
+                "description": "POS Thermal Printer",
+                "quantity": 2.0,
+                "unit_price_cents": 150000
+            }]
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let inv_id = inv["id"].as_str().unwrap().to_string();
+    assert_eq!(inv["total_cents"], 300000);
+
+    // Invalid phone number rejected
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/payments/mpesa/stk-push",
+        Some(&member_token),
+        Some(json!({
+            "phone": "123",
+            "invoice_id": inv_id
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Valid STK Push sent by cashier/member -> normalizes 0712345678 -> 254712345678
+    let (status, stk_res) = send_json(
+        &app,
+        Method::POST,
+        "/api/payments/mpesa/stk-push",
+        Some(&member_token),
+        Some(json!({
+            "phone": "0712345678",
+            "invoice_id": inv_id
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let stk_req_id = stk_res["request"]["id"].as_str().unwrap().to_string();
+    let checkout_req_id = stk_res["request"]["provider_request_id"].as_str().unwrap().to_string();
+    assert_eq!(stk_res["request"]["customer_phone"], "254712345678");
+    assert_eq!(stk_res["request"]["amount_cents"], 300000);
+    assert_eq!(stk_res["request"]["status"], "pending");
+
+    // Safaricom Daraja Callback: wrong token must be rejected (401)
+    let daraja_cb = json!({
+        "Body": {
+            "stkCallback": {
+                "MerchantRequestID": stk_res["request"]["provider_merchant_id"],
+                "CheckoutRequestID": checkout_req_id,
+                "ResultCode": 0,
+                "ResultDesc": "The service request is processed successfully.",
+                "CallbackMetadata": {
+                    "Item": [
+                        { "Name": "Amount", "Value": 3000 },
+                        { "Name": "MpesaReceiptNumber", "Value": "UB88DAR001" },
+                        { "Name": "PhoneNumber", "Value": 254712345678_i64 }
+                    ]
+                }
+            }
+        }
+    });
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        "/api/payments/webhooks/mpesa?token=wrong-token",
+        None,
+        Some(daraja_cb.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // Valid Daraja Callback reconciles payment -> marks invoice paid, deducts stock, credits M-Pesa account!
+    let (status, cb_ack) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/payments/webhooks/mpesa?token={mpesa_wh_token}"),
+        None,
+        Some(daraja_cb.clone()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(cb_ack["ResultCode"], 0);
+
+    // Re-delivering identical webhook must be 100% idempotent
+    let (status, _) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/payments/webhooks/mpesa?token={mpesa_wh_token}"),
+        None,
+        Some(daraja_cb),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (_, updated_req) = send_json(&app, Method::GET, &format!("/api/payments/requests/{stk_req_id}"), Some(&admin_token), None).await;
+    assert_eq!(updated_req["status"], "succeeded");
+    assert_eq!(updated_req["provider_receipt"], "UB88DAR001");
+    assert!(updated_req["ledger_transaction_id"].is_string());
+
+    let (_, paid_inv) = send_json(&app, Method::GET, &format!("/api/invoices/{inv_id}"), Some(&admin_token), None).await;
+    assert_eq!(paid_inv["status"], "paid");
+
+    let (_, updated_prod) = send_json(&app, Method::GET, &format!("/api/products/{prod_id}"), Some(&admin_token), None).await;
+    assert_eq!(updated_prod["stock_qty"], 8);
+
+    let (_, money_after_mpesa) = send_json(&app, Method::GET, "/api/money/accounts", Some(&admin_token), None).await;
+    assert_eq!(money_after_mpesa["accounts"]["mpesa_cents"], 300000);
+
+    // Inline PoS STK Push (auto_reconcile = false) should NOT double-credit standalone ledger
+    let (status, pos_stk) = send_json(
+        &app,
+        Method::POST,
+        "/api/payments/mpesa/stk-push",
+        Some(&member_token),
+        Some(json!({
+            "phone": "254799112233",
+            "amount_cents": 50000,
+            "source_type": "pos",
+            "auto_reconcile": false
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let pos_stk_id = pos_stk["request"]["id"].as_str().unwrap().to_string();
+    let (status, pos_sim) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/payments/requests/{pos_stk_id}/simulate"),
+        Some(&member_token),
+        Some(json!({ "outcome": "succeeded", "receipt_code": "UB99POS01" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(pos_sim["request"]["provider_receipt"], "UB99POS01");
+    assert!(pos_sim["request"]["ledger_transaction_id"].is_null());
+
+    // M-Pesa ledger balance still 300,000 (PoS checkout itself records the sale)
+    let (_, money_still) = send_json(&app, Method::GET, "/api/money/accounts", Some(&admin_token), None).await;
+    assert_eq!(money_still["accounts"]["mpesa_cents"], 300000);
+
+    // 5. Paystack Checkout + HMAC-SHA512 signed webhook
+    let paystack_secret = "sk_test_paystack_secret_123456";
+    let (status, _) = send_json(
+        &app,
+        Method::PUT,
+        "/api/payments/integrations/paystack",
+        Some(&admin_token),
+        Some(json!({
+            "enabled": true,
+            "environment": "sandbox",
+            "simulate_locally": true,
+            "public_config": {
+                "public_key": "pk_test_paystack_pub",
+                "channels": ["card", "mobile_money", "bank"],
+                "settlement_account": "Bank"
+            },
+            "secrets": { "secret_key": paystack_secret }
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, ps_col) = send_json(
+        &app,
+        Method::POST,
+        "/api/payments/collect",
+        Some(&admin_token),
+        Some(json!({
+            "provider": "paystack",
+            "amount_cents": 250000,
+            "customer_name": "Chidi Okafor",
+            "customer_email": "chidi@example.com",
+            "description": "Annual Retainer"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let ps_ref = ps_col["request"]["reference"].as_str().unwrap().to_string();
+    assert!(!ps_col["request"]["checkout_url"].as_str().unwrap().is_empty());
+
+    let ps_body = json!({
+        "event": "charge.success",
+        "data": { "reference": ps_ref, "receipt_number": "PSK-REC-777", "status": "success" }
+    })
+    .to_string();
+
+    // Bad Paystack signature rejected
+    let bad_req = Request::builder()
+        .method(Method::POST)
+        .uri("/api/payments/webhooks/paystack")
+        .header("content-type", "application/json")
+        .header("x-paystack-signature", "deadbeef")
+        .body(Body::from(ps_body.clone()))
+        .unwrap();
+    assert_eq!(app.clone().oneshot(bad_req).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+
+    // Valid Paystack HMAC-SHA512 signature accepted & credits Bank balance
+    let mut mac512 = Hmac::<Sha512>::new_from_slice(paystack_secret.as_bytes()).unwrap();
+    mac512.update(ps_body.as_bytes());
+    let valid_sig = hex::encode(mac512.finalize().into_bytes());
+    let ok_req = Request::builder()
+        .method(Method::POST)
+        .uri("/api/payments/webhooks/paystack")
+        .header("content-type", "application/json")
+        .header("x-paystack-signature", valid_sig)
+        .body(Body::from(ps_body))
+        .unwrap();
+    assert_eq!(app.clone().oneshot(ok_req).await.unwrap().status(), StatusCode::OK);
+
+    // 6. Flutterwave Checkout + verif-hash webhook
+    let flw_hash = "flw-verif-hash-secret-99";
+    let (status, _) = send_json(
+        &app,
+        Method::PUT,
+        "/api/payments/integrations/flutterwave",
+        Some(&admin_token),
+        Some(json!({
+            "enabled": true,
+            "environment": "sandbox",
+            "simulate_locally": true,
+            "public_config": { "public_key": "FLWPUBK_TEST-123", "settlement_account": "Bank" },
+            "secrets": { "secret_key": "FLWSECK_TEST-123", "webhook_secret": flw_hash }
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, flw_col) = send_json(
+        &app,
+        Method::POST,
+        "/api/payments/collect",
+        Some(&admin_token),
+        Some(json!({
+            "provider": "flutterwave",
+            "amount_cents": 150000,
+            "customer_name": "Kofi Mensah",
+            "customer_email": "kofi@example.com"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let flw_ref = flw_col["request"]["reference"].as_str().unwrap().to_string();
+
+    let flw_payload = json!({
+        "event": "charge.completed",
+        "data": { "tx_ref": flw_ref, "status": "successful", "flw_ref": "FLW-OK-111" }
+    })
+    .to_string();
+    let bad_flw = Request::builder()
+        .method(Method::POST)
+        .uri("/api/payments/webhooks/flutterwave")
+        .header("content-type", "application/json")
+        .header("verif-hash", "wrong")
+        .body(Body::from(flw_payload.clone()))
+        .unwrap();
+    assert_eq!(app.clone().oneshot(bad_flw).await.unwrap().status(), StatusCode::UNAUTHORIZED);
+
+    let ok_flw = Request::builder()
+        .method(Method::POST)
+        .uri("/api/payments/webhooks/flutterwave")
+        .header("content-type", "application/json")
+        .header("verif-hash", flw_hash)
+        .body(Body::from(flw_payload))
+        .unwrap();
+    assert_eq!(app.clone().oneshot(ok_flw).await.unwrap().status(), StatusCode::OK);
+
+    // 7. Stripe Checkout + Stripe-Signature HMAC-SHA256 webhook
+    let stripe_wh = "whsec_test_stripe_signing_secret_42";
+    let (status, _) = send_json(
+        &app,
+        Method::PUT,
+        "/api/payments/integrations/stripe",
+        Some(&admin_token),
+        Some(json!({
+            "enabled": true,
+            "environment": "sandbox",
+            "simulate_locally": true,
+            "public_config": { "publishable_key": "pk_test_stripe", "settlement_account": "Bank" },
+            "secrets": { "secret_key": "sk_test_stripe", "webhook_secret": stripe_wh }
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, st_col) = send_json(
+        &app,
+        Method::POST,
+        "/api/payments/collect",
+        Some(&admin_token),
+        Some(json!({
+            "provider": "stripe",
+            "amount_cents": 100000,
+            "customer_name": "Global Client",
+            "customer_email": "billing@global.example"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let st_ref = st_col["request"]["reference"].as_str().unwrap().to_string();
+
+    let st_body = json!({
+        "type": "checkout.session.completed",
+        "data": {
+            "object": {
+                "id": "cs_test_12345",
+                "client_reference_id": st_ref,
+                "payment_status": "paid",
+                "payment_intent": "pi_test_999"
+            }
+        }
+    })
+    .to_string();
+    let ts = "1730000000";
+    let mut mac256 = Hmac::<Sha256>::new_from_slice(stripe_wh.as_bytes()).unwrap();
+    mac256.update(format!("{ts}.{st_body}").as_bytes());
+    let stripe_sig = format!("t={ts},v1={}", hex::encode(mac256.finalize().into_bytes()));
+
+    let ok_st = Request::builder()
+        .method(Method::POST)
+        .uri("/api/payments/webhooks/stripe")
+        .header("content-type", "application/json")
+        .header("stripe-signature", stripe_sig)
+        .body(Body::from(st_body))
+        .unwrap();
+    assert_eq!(app.clone().oneshot(ok_st).await.unwrap().status(), StatusCode::OK);
+
+    // 8. Pesapal setup, connection test & simulated payment
+    let (status, _) = send_json(
+        &app,
+        Method::PUT,
+        "/api/payments/integrations/pesapal",
+        Some(&admin_token),
+        Some(json!({
+            "enabled": true,
+            "environment": "sandbox",
+            "simulate_locally": true,
+            "public_config": { "settlement_account": "Bank" },
+            "secrets": { "consumer_key": "psp_key", "consumer_secret": "psp_sec" }
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, test_res) = send_json(
+        &app,
+        Method::POST,
+        "/api/payments/integrations/pesapal/test",
+        Some(&admin_token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(test_res["ok"], true);
+    assert_eq!(test_res["integration"]["last_test_status"], "ok");
+
+    let (status, psp_col) = send_json(
+        &app,
+        Method::POST,
+        "/api/payments/collect",
+        Some(&admin_token),
+        Some(json!({
+            "provider": "pesapal",
+            "amount_cents": 75000,
+            "customer_name": "East Africa Co",
+            "customer_email": "ea@example.com"
+        })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let psp_id = psp_col["request"]["id"].as_str().unwrap().to_string();
+    let (status, psp_sim) = send_json(
+        &app,
+        Method::POST,
+        &format!("/api/payments/requests/{psp_id}/simulate"),
+        Some(&admin_token),
+        Some(json!({ "outcome": "succeeded" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(psp_sim["request"]["status"], "succeeded");
+
+    // Verify cumulative ledger balances:
+    // M-Pesa: 300,000 (Invoice STK)
+    // Bank: 250,000 (Paystack) + 150,000 (Flutterwave) + 100,000 (Stripe) + 75,000 (Pesapal) = 575,000
+    let (_, final_money) = send_json(&app, Method::GET, "/api/money/accounts", Some(&admin_token), None).await;
+    assert_eq!(final_money["accounts"]["mpesa_cents"], 300000);
+    assert_eq!(final_money["accounts"]["bank_cents"], 575000);
+
+    // Payment requests list & summary reflects all succeeded payments
+    let (status, list_res) = send_json(&app, Method::GET, "/api/payments/requests", Some(&admin_token), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(list_res["summary"]["succeeded_count"], 6); // 5 reconciled + 1 PoS STK
+
+    // Verify embedded /assets/payments.js serves HTTP 200
+    let req = Request::builder().uri("/assets/payments.js").body(Body::empty()).unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let js_body = String::from_utf8(resp.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert!(js_body.contains("BizzyPayments"));
+}

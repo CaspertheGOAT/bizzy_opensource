@@ -18,6 +18,7 @@
       preferences: {},
     },
     documentTemplates: [],
+    paymentProviders: [],
     route: 'apps',
     period: 'last_6_months',
     moduleFilter: 'all',
@@ -472,11 +473,13 @@
     }
     try {
       const dashQs = `period=${encodeURIComponent(state.period)}&module=${encodeURIComponent(state.moduleFilter)}`;
-      const [freshSettings, freshDash] = await Promise.all([
+      const [freshSettings, freshDash, freshProviders] = await Promise.all([
         api('/settings'),
         api(`/dashboard?${dashQs}`),
+        api('/payments/providers').catch(() => []),
       ]);
       state.settings = freshSettings;
+      state.paymentProviders = Array.isArray(freshProviders) ? freshProviders : [];
       window.BizzySettingsUI?.applyWorkspacePreferences(state.settings);
       if (state.settings?.preferences?.operations?.live_sync_enabled === false) {
         disconnectLiveEvents();
@@ -1247,6 +1250,7 @@
                 </span>
               ` : ''}
               ${state.settings.preferences?.appearance?.show_quick_actions !== false ? `
+                <button class="btn btn-secondary btn-sm" id="quick-collect-btn">📲 Collect / STK</button>
                 <button class="btn btn-secondary btn-sm" id="quick-move-money-btn">⇄ Move Money</button>
                 <button class="btn btn-secondary btn-sm" id="quick-expense-btn">${ICONS.plus} Expense</button>
                 <button class="btn btn-primary btn-sm" id="quick-invoice-btn">${ICONS.plus} New Invoice</button>
@@ -1291,6 +1295,7 @@
       state.sidebarOpen = false;
       render();
     };
+    document.getElementById('quick-collect-btn')?.addEventListener('click', () => window.BizzyPayments?.openCollectModal(moduleCtx()));
     document.getElementById('quick-move-money-btn')?.addEventListener('click', () => window.BizzyModules.openMoveMoneyModal(moduleCtx()));
     document.getElementById('quick-expense-btn')?.addEventListener('click', () => openTransactionModal(null, 'expense'));
     document.getElementById('quick-invoice-btn')?.addEventListener('click', () => openInvoiceModal(null));
@@ -1519,7 +1524,10 @@
                         </div>
                         <div class="list-item-sub num">Due ${esc(inv.due_date)} · Total ${esc(formatMoney(inv.total_cents))}</div>
                       </div>
-                      <button class="btn btn-success btn-sm" data-mark-paid="${esc(inv.id)}">Mark Paid</button>
+                      <div style="display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;">
+                        <button class="btn btn-secondary btn-sm" data-dash-stk="${esc(inv.id)}">📲 STK / Pay</button>
+                        <button class="btn btn-success btn-sm" data-mark-paid="${esc(inv.id)}">Mark Paid</button>
+                      </div>
                     </div>
                   `).join('')}
                 </div>`}
@@ -1618,6 +1626,12 @@
     });
     root.querySelectorAll('[data-goto]').forEach((btn) => {
       btn.onclick = () => navigate(btn.dataset.goto);
+    });
+    root.querySelectorAll('[data-dash-stk]').forEach((btn) => {
+      btn.onclick = () => {
+        const inv = d.overdue_invoices.find((x) => x.id === btn.dataset.dashStk);
+        if (inv && window.BizzyPayments) window.BizzyPayments.openCollectModal(moduleCtx(), { invoice: inv });
+      };
     });
     root.querySelectorAll('[data-mark-paid]').forEach((btn) => {
       btn.onclick = async () => {
@@ -2047,7 +2061,8 @@
                       <div style="display:inline-flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;">
                         <button class="btn btn-secondary btn-sm" data-view-inv="${esc(inv.id)}">View / Print</button>
                         ${inv.status !== 'paid' && inv.status !== 'cancelled'
-                          ? `<button class="btn btn-success btn-sm" data-pay-inv="${esc(inv.id)}">Mark Paid</button>`
+                          ? `<button class="btn btn-secondary btn-sm" data-stk-inv="${esc(inv.id)}">📲 STK / Pay</button>
+                             <button class="btn btn-success btn-sm" data-pay-inv="${esc(inv.id)}">Mark Paid</button>`
                           : ''}
                         <button class="btn btn-ghost btn-sm" data-edit-inv="${esc(inv.id)}">Edit</button>
                         <button class="btn btn-danger btn-sm" data-del-inv="${esc(inv.id)}">Delete</button>
@@ -2090,6 +2105,12 @@
       b.onclick = () => {
         const inv = state.invoices.find((x) => x.id === b.dataset.editInv);
         if (inv) openInvoiceModal(inv);
+      };
+    });
+    root.querySelectorAll('[data-stk-inv]').forEach((b) => {
+      b.onclick = () => {
+        const inv = state.invoices.find((x) => x.id === b.dataset.stkInv);
+        if (inv && window.BizzyPayments) window.BizzyPayments.openCollectModal(moduleCtx(), { invoice: inv });
       };
     });
     root.querySelectorAll('[data-pay-inv]').forEach((b) => {
@@ -2436,6 +2457,7 @@
           <input class="input" id="tx-search" style="width:220px;" placeholder="Search desc, M-Pesa code, ref..." value="${esc(state.filters.txQ)}" />
         </div>
         <div class="filter-group">
+          <button class="btn btn-secondary btn-sm" id="ledger-collect-btn">📲 Collect / STK</button>
           <button class="btn btn-secondary btn-sm" id="ledger-move-money">⇄ Move Money</button>
           <a class="btn btn-secondary btn-sm" href="/api/transactions/export.csv?${exportQs.toString()}">${ICONS.download} Export CSV</a>
           <button class="btn btn-secondary btn-sm" id="add-income-btn">${ICONS.plus} Record Income</button>
@@ -2497,6 +2519,7 @@
       </div>
     `;
 
+    document.getElementById('ledger-collect-btn').onclick = () => window.BizzyPayments?.openCollectModal(moduleCtx());
     document.getElementById('ledger-move-money').onclick = () => window.BizzyModules.openMoveMoneyModal(moduleCtx());
     document.getElementById('add-expense-btn').onclick = () => openTransactionModal(null, 'expense');
     document.getElementById('add-income-btn').onclick = () => openTransactionModal(null, 'income');
@@ -2722,6 +2745,7 @@
                     <td class="text-right num" style="font-weight:600;color:${c.outstanding_cents > 0 ? 'var(--amber)' : 'var(--text-muted)'};">${esc(formatMoney(c.outstanding_cents))}</td>
                     <td class="text-right">
                       <div style="display:inline-flex;gap:6px;">
+                        ${c.kind !== 'supplier' ? `<button class="btn btn-secondary btn-sm" data-charge-contact="${esc(c.id)}">📲 Collect</button>` : ''}
                         <button class="btn btn-ghost btn-sm" data-edit-contact="${esc(c.id)}">Edit</button>
                         <button class="btn btn-danger btn-sm" data-del-contact="${esc(c.id)}">Delete</button>
                       </div>
@@ -2752,6 +2776,12 @@
         await refreshCurrentRoute();
       }
     };
+    root.querySelectorAll('[data-charge-contact]').forEach((b) => {
+      b.onclick = () => {
+        const c = state.contacts.find((x) => x.id === b.dataset.chargeContact);
+        if (c && window.BizzyPayments) window.BizzyPayments.openCollectModal(moduleCtx(), { contact: c });
+      };
+    });
     root.querySelectorAll('[data-edit-contact]').forEach((b) => {
       b.onclick = () => {
         const c = state.contacts.find((x) => x.id === b.dataset.editContact);

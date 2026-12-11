@@ -483,6 +483,80 @@ fn sync_paid_side_effects(
     paid_date: &str,
     user_id: Option<&str>,
 ) -> AppResult<()> {
+    let _ = sync_paid_side_effects_with_account(
+        conn,
+        invoice_id,
+        invoice_number,
+        contact_id,
+        contact_name,
+        total_cents,
+        paid_date,
+        "Bank",
+        "bank_transfer",
+        "",
+        invoice_number,
+        "Auto-recorded from invoice payment",
+        user_id,
+    )?;
+    Ok(())
+}
+
+/// Marks an invoice as paid and records/updates its linked income transaction on the specified
+/// money account (`Mpesa` or `Bank`), deducting physical stock once. Returns the transaction ID.
+#[allow(clippy::too_many_arguments)]
+pub fn settle_invoice_from_gateway(
+    conn: &Connection,
+    invoice_id: &str,
+    paid_date: &str,
+    account: &str,
+    payment_method: &str,
+    mpesa_code: &str,
+    reference: &str,
+    notes: &str,
+    user_id: Option<&str>,
+) -> AppResult<Option<String>> {
+    let Some(existing) = fetch_invoice_by_id(conn, invoice_id)? else {
+        return Ok(None);
+    };
+    let now = Utc::now().to_rfc3339();
+    conn.execute(
+        "UPDATE invoices SET status = 'paid', paid_date = ?1, updated_at = ?2 WHERE id = ?3",
+        params![paid_date, now, invoice_id],
+    )?;
+    let tx_id = sync_paid_side_effects_with_account(
+        conn,
+        invoice_id,
+        &existing.invoice_number,
+        existing.contact_id.as_deref(),
+        &existing.contact_name,
+        existing.total_cents,
+        paid_date,
+        account,
+        payment_method,
+        mpesa_code,
+        reference,
+        notes,
+        user_id,
+    )?;
+    Ok(Some(tx_id))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sync_paid_side_effects_with_account(
+    conn: &Connection,
+    invoice_id: &str,
+    invoice_number: &str,
+    contact_id: Option<&str>,
+    contact_name: &str,
+    total_cents: i64,
+    paid_date: &str,
+    account: &str,
+    payment_method: &str,
+    mpesa_code: &str,
+    reference: &str,
+    notes: &str,
+    user_id: Option<&str>,
+) -> AppResult<String> {
     let now = Utc::now().to_rfc3339();
     let description = if contact_name.is_empty() {
         format!("Payment for {invoice_number}")
@@ -498,42 +572,54 @@ fn sync_paid_side_effects(
         )
         .optional()?;
 
-    if let Some(tx_id) = existing_tx_id {
+    let tx_id = if let Some(tx_id) = existing_tx_id {
         conn.execute(
             "UPDATE transactions
              SET description = ?1, amount_cents = ?2, tx_date = ?3, reference = ?4,
-                 contact_id = ?5, updated_at = ?6
-             WHERE id = ?7",
+                 contact_id = ?5, account = ?6, payment_method = ?7, mpesa_code = ?8,
+                 notes = ?9, updated_at = ?10
+             WHERE id = ?11",
             params![
                 description,
                 total_cents,
                 paid_date,
-                invoice_number,
+                reference,
                 contact_id,
+                account,
+                payment_method,
+                mpesa_code,
+                notes,
                 now,
                 tx_id
             ],
         )?;
+        tx_id
     } else {
+        let new_id = Uuid::new_v4().to_string();
         conn.execute(
             "INSERT INTO transactions (id, kind, category, description, amount_cents, tx_date,
-                payment_method, reference, contact_id, invoice_id, tax_deductible, notes,
-                created_by, created_at, updated_at)
-             VALUES (?1, 'income', 'Invoice Payment', ?2, ?3, ?4, 'bank_transfer', ?5, ?6, ?7, 0,
-                'Auto-recorded from invoice payment', ?8, ?9, ?9)",
+                payment_method, account, module, mpesa_code, reference, contact_id, invoice_id,
+                tax_deductible, notes, created_by, created_at, updated_at)
+             VALUES (?1, 'income', 'Invoice Payment', ?2, ?3, ?4, ?5, ?6, 'general', ?7, ?8, ?9, ?10, 0,
+                ?11, ?12, ?13, ?13)",
             params![
-                Uuid::new_v4().to_string(),
+                new_id,
                 description,
                 total_cents,
                 paid_date,
-                invoice_number,
+                payment_method,
+                account,
+                mpesa_code,
+                reference,
                 contact_id,
                 invoice_id,
+                notes,
                 user_id,
                 now
             ],
         )?;
-    }
+        new_id
+    };
 
     // Deduct stock once for physical product items
     let stock_deducted: i64 = conn.query_row(
@@ -561,7 +647,7 @@ fn sync_paid_side_effects(
         )?;
     }
 
-    Ok(())
+    Ok(tx_id)
 }
 
 fn restore_stock_if_deducted(conn: &Connection, invoice_id: &str) -> AppResult<()> {

@@ -33,6 +33,7 @@ Bizzy compiles into a single, fast binary with an embedded SQLite database (WAL 
   17. **School & Training Academy** — Courses & cohorts, student enrollment with discounts, termly tuition installments with balances, and class session attendance registers.
   18. **Events & Venue Ticketing** — Tiered tickets with capacity enforcement, unique `BZY-EVT-XXXXXX` printable passes, duplicate-safe gate check-in validator, vendor expenses, and live per-event P&L.
 - **Cash, M-Pesa & Bank Money Engine** — Live balances derived straight from the ledger (cannot drift), split payments with M-Pesa confirmation codes, and **Move Money** inter-account transfers with overdraft protection and optional transaction fee booking.
+- **Payment Gateways & Customer STK Push** — Built-in admin vault in **Settings → Payment Gateways** for **M-Pesa (Safaricom Daraja STK Push)**, **Paystack**, **Flutterwave**, **Stripe**, and **Pesapal (v3)**. Send M-Pesa STK Push prompts directly from PoS checkouts, Invoices, Contacts, or the Ledger, generate shareable hosted payment links, verify signed webhooks (`Daraja`, `Paystack HMAC-SHA512`, `Flutterwave verif-hash`, `Stripe-Signature`, `Pesapal IPN`), and auto-reconcile paid invoices into your ledger (with an optional Local Sandbox Simulator for offline testing).
 - **Dashboard & Financial Overview** — Real-time KPIs with period-over-period comparisons, per-module filtering, interactive Revenue vs. Expenses & Net Cash Flow charts, expense category breakdowns, invoice pipeline tracking, and actionable alerts.
 - **Financial Statements & P&L** — Printable Profit & Loss statements, tax collected vs. tax-deductible expense summaries, monthly cash flow tables, and formula-safe CSV ledger exports.
 - **Core Operations (Invoices, CRM, Inventory, Tasks)** — Multi-line printable invoices, customer/supplier CRM, unified stock catalog, Kanban tasks, Argon2id auth, Light/Dark themes, and full JSON backups.
@@ -133,6 +134,8 @@ bizzy/
 | `GET/POST/PUT/DELETE /api/products` | Catalog + `POST /api/products/{id}/adjust-stock` |
 | `GET/POST/PUT/DELETE /api/tasks` | Operational task board |
 | `GET/PUT /api/settings` | Business profile, team users, password change & `GET /api/settings/export.json` |
+| `GET/PUT /api/payments/integrations` | Admin payment gateway API keys (M-Pesa Daraja, Paystack, Flutterwave, Stripe, Pesapal) & connection testing |
+| `POST /api/payments/mpesa/stk-push` & `/collect` | Send M-Pesa STK Push prompts or generate hosted payment links + signed webhook reconciliation (`/api/payments/webhooks/{provider}`) |
 
 ---
 

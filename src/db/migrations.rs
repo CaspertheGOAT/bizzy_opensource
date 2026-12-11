@@ -1106,6 +1106,61 @@ const MIGRATIONS: &[Migration] = &[
         CREATE INDEX IF NOT EXISTS idx_doc_templates_type_default ON document_templates(doc_type, is_default);
     "#,
     },
+    Migration {
+        version: 7,
+        name: "payment_integrations_and_requests",
+        sql: r#"
+        CREATE TABLE IF NOT EXISTS payment_integrations (
+            provider TEXT PRIMARY KEY CHECK (provider IN ('mpesa', 'paystack', 'flutterwave', 'stripe', 'pesapal')),
+            enabled INTEGER NOT NULL DEFAULT 0,
+            environment TEXT NOT NULL DEFAULT 'sandbox' CHECK (environment IN ('sandbox', 'live')),
+            simulate_locally INTEGER NOT NULL DEFAULT 0,
+            public_config_json TEXT NOT NULL DEFAULT '{}',
+            secrets_json TEXT NOT NULL DEFAULT '{}',
+            last_tested_at TEXT,
+            last_test_status TEXT NOT NULL DEFAULT '',
+            last_test_message TEXT NOT NULL DEFAULT '',
+            updated_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+            updated_at TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS payment_requests (
+            id TEXT PRIMARY KEY,
+            reference TEXT NOT NULL UNIQUE,
+            provider TEXT NOT NULL CHECK (provider IN ('mpesa', 'paystack', 'flutterwave', 'stripe', 'pesapal')),
+            flow TEXT NOT NULL DEFAULT 'checkout_link' CHECK (flow IN ('stk_push', 'checkout_link')),
+            environment TEXT NOT NULL DEFAULT 'sandbox' CHECK (environment IN ('sandbox', 'live')),
+            simulated INTEGER NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'processing', 'succeeded', 'failed', 'cancelled', 'expired')),
+            amount_cents INTEGER NOT NULL CHECK (amount_cents > 0),
+            currency_code TEXT NOT NULL DEFAULT 'KES',
+            customer_name TEXT NOT NULL DEFAULT '',
+            customer_phone TEXT NOT NULL DEFAULT '',
+            customer_email TEXT NOT NULL DEFAULT '',
+            description TEXT NOT NULL DEFAULT '',
+            source_type TEXT NOT NULL DEFAULT 'standalone',
+            source_id TEXT,
+            contact_id TEXT REFERENCES contacts(id) ON DELETE SET NULL,
+            provider_request_id TEXT NOT NULL DEFAULT '',
+            provider_merchant_id TEXT NOT NULL DEFAULT '',
+            provider_receipt TEXT NOT NULL DEFAULT '',
+            checkout_url TEXT NOT NULL DEFAULT '',
+            target_account TEXT NOT NULL DEFAULT 'Mpesa',
+            ledger_transaction_id TEXT REFERENCES transactions(id) ON DELETE SET NULL,
+            auto_reconcile INTEGER NOT NULL DEFAULT 1,
+            failure_reason TEXT NOT NULL DEFAULT '',
+            raw_response_json TEXT NOT NULL DEFAULT '{}',
+            callback_payload_json TEXT NOT NULL DEFAULT '{}',
+            created_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            completed_at TEXT
+        );
+        CREATE INDEX IF NOT EXISTS idx_payment_requests_status ON payment_requests(status, created_at);
+        CREATE INDEX IF NOT EXISTS idx_payment_requests_provider_req ON payment_requests(provider, provider_request_id);
+        CREATE INDEX IF NOT EXISTS idx_payment_requests_source ON payment_requests(source_type, source_id);
+    "#,
+    },
 ];
 
 pub fn run(conn: &mut Connection) -> rusqlite::Result<()> {

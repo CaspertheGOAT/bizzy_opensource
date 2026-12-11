@@ -33,6 +33,7 @@
 
   const SETTINGS_TABS = [
     { id: 'identity', label: 'Identity & Banking', icon: '🏢', desc: 'Logo, stamp, company profile, bank & M-Pesa details' },
+    { id: 'payments', label: 'Payment Gateways', icon: '🔌', desc: 'M-Pesa STK Push, Paystack, Flutterwave, Stripe & Pesapal API keys' },
     { id: 'appearance', label: 'Appearance & UI', icon: '🎨', desc: 'Themes, accent colors, typography, density & layout' },
     { id: 'finance', label: 'Finance, Tax & Format', icon: '💱', desc: 'Currency formatting, dates, tax rates & doc prefixes' },
     { id: 'operations', label: 'Operations & PoS', icon: '⚡', desc: 'Checkout defaults, inventory alerts & automation' },
@@ -202,6 +203,7 @@
     const body = document.getElementById('rich-settings-body');
     switch (uiState.activeTab) {
       case 'identity': renderIdentityTab(body, s, prefs, isAdmin, ctx, root); break;
+      case 'payments': window.BizzyPayments?.renderIntegrationsTab(body, s, isAdmin, ctx, root); break;
       case 'appearance': renderAppearanceTab(body, s, prefs, isAdmin, ctx, root); break;
       case 'finance': renderFinanceTab(body, s, prefs, isAdmin, ctx, root); break;
       case 'operations': renderOperationsTab(body, s, prefs, isAdmin, ctx, root); break;
@@ -290,7 +292,10 @@
         </div>
 
         <div class="card">
-          <div class="card-header"><div><h3 class="card-title">Bank &amp; Mobile Money Payment Details</h3><p class="card-subtitle">Automatically injected into Payment Instruction blocks on Invoices, Quotations &amp; Receipts</p></div></div>
+          <div class="card-header" style="flex-wrap:wrap;gap:10px;">
+            <div><h3 class="card-title">Bank &amp; Mobile Money Payment Details</h3><p class="card-subtitle">Automatically injected into Payment Instruction blocks on Invoices, Quotations &amp; Receipts</p></div>
+            <button type="button" class="btn btn-secondary btn-sm" id="rs-goto-pg-tab">🔌 Configure M-Pesa STK &amp; Gateways →</button>
+          </div>
           <div class="card-body">
             <div class="form-grid" style="grid-template-columns:repeat(3,minmax(0,1fr));">
               <div class="form-field"><label>Bank Name</label><input class="input" name="bank_name" value="${ctx.esc(bank.bank_name || '')}" placeholder="e.g. KCB / Equity / Chase" ${dis} /></div>
@@ -308,6 +313,11 @@
         </div>
       </form>
     `;
+
+    document.getElementById('rs-goto-pg-tab')?.addEventListener('click', () => {
+      uiState.activeTab = 'payments';
+      render(root, ctx);
+    });
 
     if (!isAdmin) return;
 
@@ -1419,6 +1429,11 @@
   window.BizzySettingsUI = {
     ACCENT_PRESETS,
     render,
+    setActiveTab: (tabId) => {
+      if (SETTINGS_TABS.some((t) => t.id === tabId)) {
+        uiState.activeTab = tabId;
+      }
+    },
     applyWorkspacePreferences,
     formatMoneyWithSettings,
     formatDateWithSettings,

@@ -8,7 +8,7 @@ pub mod simulator;
 pub mod web;
 
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use axum::Router;
 use tower_http::compression::CompressionLayer;
@@ -22,14 +22,21 @@ use crate::db::Database;
 pub struct AppState {
     pub db: Database,
     pub config: Arc<Config>,
+    pub http: reqwest::Client,
     pub started_at: Instant,
 }
 
 impl AppState {
     pub fn new(db: Database, config: Config) -> Self {
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(25))
+            .user_agent(concat!("Bizzy/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .expect("HTTP client initialization");
         Self {
             db,
             config: Arc::new(config),
+            http,
             started_at: Instant::now(),
         }
     }

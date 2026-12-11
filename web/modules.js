@@ -209,6 +209,7 @@
           </div>
         `;
       }
+      window.BizzyPayments?.enhancePaymentPicker(container, ctx, options);
     }
 
     container.querySelectorAll('.pay-tab').forEach((btn) => {
